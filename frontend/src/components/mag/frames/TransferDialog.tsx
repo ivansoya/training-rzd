@@ -1,8 +1,44 @@
 import { useEffect, useState } from "react";
 import { datasetUsage, mergeDatasets, moveDatasetImages } from "../../../api/datasets";
 import type { DatasetUsage } from "../../../api/datasets";
-import { Button, Dialog, Field, Notice, Pill, Select } from "../../../ui";
+import { Button, Check, Dialog, Field, Notice, Pill, Select } from "../../../ui";
 import { count, plural } from "../../ru";
+
+const quoted = (names: string[]) => names.map((n) => `«${n}»`).join(", ");
+
+/** Слияние датасета незакрытых тасок (решение 27.11.2026): таски не мешают, но меняют приёмник —
+ *  это называем до действия и просим подтвердить. */
+function MergeTasksWarning({ tasks, source, target, agreed, onAgree, disabled }: {
+  tasks: DatasetUsage["tasks"];
+  source: string;
+  target: string | undefined;
+  agreed: boolean;
+  onAgree: (v: boolean) => void;
+  disabled: boolean;
+}) {
+  const feeding = tasks.filter((t) => t.target).map((t) => t.name);
+  const other = tasks.filter((t) => !t.target).map((t) => t.name);
+  const into = target ? `«${target}»` : "выбранный датасет";
+  return (
+    <Notice tone="warn">
+      <p>
+        {plural(tasks.length, "Датасет использует незакрытая таска", "Датасет используют незакрытые таски", "Датасет используют незакрытые таски")}.
+        {" "}Их принятые кадры перейдут из «{source}» в {into} вместе с разметкой.
+      </p>
+      {feeding.length > 0 && <p>
+        {plural(feeding.length, "Таска", "Таски", "Таски")} {quoted(feeding)}{" "}
+        {plural(feeding.length, "будет", "будут", "будут")} сдавать новые кадры в {into}.
+      </p>}
+      {other.length > 0 && <p>
+        {quoted(other)} — {plural(other.length, "правит", "правят", "правят")} кадры этого датасета; правки лягут на те же кадры в {into}.
+      </p>}
+      <p>Отменить слияние нельзя.</p>
+      <Check checked={agreed} onChange={onAgree} disabled={disabled}>
+        Понимаю, что {plural(tasks.length, "таска переключится", "таски переключатся", "таски переключатся")} на {into}
+      </Check>
+    </Notice>
+  );
+}
 
 export function TransferDialog({ code, source, datasets, ids, onClose, onDone }: {
   code: string;
@@ -27,9 +63,14 @@ export function TransferDialog({ code, source, datasets, ids, onClose, onDone }:
     return () => { alive = false; };
   }, [code, source.id, merge]);
 
-  const held = !!usage && (usage.tasks.length > 0 || usage.unbuilt_sets.length > 0);
+  // Несобранные наборы держат датасет; незакрытые таски — нет, но слияние меняет их работу
+  const held = !!usage && usage.unbuilt_sets.length > 0;
+  const tasks = merge ? usage?.tasks ?? [] : [];
+  const [agreed, setAgreed] = useState(false);
+  const blocked = merge && (!usage || held || (tasks.length > 0 && !agreed));
+  const targetName = options.find((o) => o.value === target)?.label;
   const act = async () => {
-    if (!target || busy || (merge && (!usage || held))) return;
+    if (!target || busy || blocked) return;
     setBusy(true);
     setError(null);
     try {
@@ -49,7 +90,7 @@ export function TransferDialog({ code, source, datasets, ids, onClose, onDone }:
         : `${count(amount ?? 0, "кадр", "кадра", "кадров")} из «${source.name}» ${plural(amount ?? 0, "перейдёт", "перейдут", "перейдут")} в выбранный датасет вместе с разметкой.`}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onClose}>Отмена</Button>
-        <Button variant="primary" disabled={!target || busy || (merge && (!usage || held))} onClick={() => void act()}>
+        <Button variant="primary" disabled={!target || busy || blocked} onClick={() => void act()}>
           {busy ? "Переносим…" : merge ? "Слить датасеты" : "Перенести кадры"}
         </Button>
       </>}>
@@ -58,7 +99,8 @@ export function TransferDialog({ code, source, datasets, ids, onClose, onDone }:
           placeholder={options.length ? "Выберите датасет" : "Других датасетов нет"} options={options} disabled={!options.length || busy} />}
       </Field>
       {merge && usage && <p className="t-sm t-muted">К переносу: {count(usage.images, "кадр", "кадра", "кадров")} с разметкой и тегами.</p>}
-      {usage && usage.tasks.length > 0 && <Pill tone="bad">Датасет держат незакрытые таски: {usage.tasks.map((t) => t.name).join(", ")}. Закройте их.</Pill>}
+      {tasks.length > 0 && <MergeTasksWarning tasks={tasks} source={source.name} target={targetName}
+        agreed={agreed} onAgree={setAgreed} disabled={busy} />}
       {usage && usage.unbuilt_sets.length > 0 && <Pill tone="warn">Датасет выбран в несобранных наборах: {usage.unbuilt_sets.join(", ")}. Измените их отбор.</Pill>}
       {error && <Notice tone="error">{error}</Notice>}
     </Dialog>

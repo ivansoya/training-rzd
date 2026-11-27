@@ -118,6 +118,13 @@ export function describeTaskEvent(kind: string, payload: Record<string, unknown>
       );
     case "done":
       return <>Переведена в готово, принимать было нечего</>;
+    case "dataset_merged":
+      return (
+        <>
+          Датасет «{p.from}» слит в <b>«{p.to}»</b>
+          {payload.target ? ", новые кадры сдаются туда" : ", кадры перешли туда"}
+        </>
+      );
     case "closed":
       return (
         <>

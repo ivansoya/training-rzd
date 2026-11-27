@@ -19,8 +19,9 @@ export interface DatasetUsage {
   name: string;
   images: number;
   annotations: number;
-  /** Незакрытые таски, которые держат датасет: пока они есть, удалить нельзя. */
-  tasks: { id: string; name: string; status: string }[];
+  /** Незакрытые таски, которые держат датасет: пока они есть, удалить нельзя; слить можно.
+   *  `target` — таска сдаёт новые кадры сюда, после слияния будет сдавать в датасет назначения. */
+  tasks: { id: string; name: string; status: string; target: boolean }[];
   /** Несобранные наборы, выбравшие этот датасет. */
   unbuilt_sets: string[];
 }

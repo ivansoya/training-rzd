@@ -15,7 +15,7 @@ import zipfile
 
 from flask import Blueprint, jsonify, request, send_file
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import aliased
 
 from common import config, jobs, live, tags, task_frames
@@ -43,7 +43,7 @@ from common.models import (
 )
 from common.storage import load_json, save_json, translit_slug
 from common.web import InputError, color_field, json_body, public_error, str_field
-from datasets_svc import importer, upload
+from datasets_svc import importer, upload, video_busy
 from datasets_svc.task_routes import _task_boxes
 from common import shapes
 
@@ -1257,7 +1257,7 @@ def _dataset_usage(db, project, dataset):
     ).scalar_one()
     copy = aliased(Image)
     holding = db.execute(
-        select(Task.id, Task.name, Task.status)
+        select(Task.id, Task.name, Task.status, Task.target_dataset_id)
         .where(
             Task.project_id == project.id,
             Task.status != "closed",
@@ -1290,9 +1290,10 @@ def _dataset_usage(db, project, dataset):
         "name": dataset.name,
         "images": images,
         "annotations": annotations,
+        # target — таска сдаёт новые кадры сюда; при слиянии её приёмником станет датасет назначения
         "tasks": [
-            {"id": str(tid), "name": name, "status": status}
-            for tid, name, status in holding
+            {"id": str(tid), "name": name, "status": status, "target": target == dataset.id}
+            for tid, name, status, target in holding
         ],
         "unbuilt_sets": unbuilt,
     }
@@ -1364,13 +1365,42 @@ def move_dataset_images(code, dataset_id):
         db.close()
 
 
+def _lock_tasks(db, ids):
+    """Замок незакрытых тасок без ожидания: сдача и смена состояния держат строку таски,
+    и слияние посреди них увело бы датасет из-под принимаемых кадров. Занята — None."""
+    try:
+        return db.execute(select(Task.id).where(Task.id.in_(ids)).order_by(Task.id)
+                          .with_for_update(nowait=True)).scalars().all()
+    except OperationalError:
+        db.rollback()
+        return None
+
+
 @bp.post("/api/projects/<code>/datasets/<dataset_id>/merge")
 def merge_datasets(code, dataset_id):
-    """Перенести все кадры и убрать исходный датасет одной транзакцией."""
+    """Перенести все кадры и убрать исходный датасет одной транзакцией.
+
+    Незакрытые таски датасета не мешают (решение 27.11.2026): их принятые кадры
+    переезжают вместе с датасетом, а приёмником новых становится датасет назначения.
+    Копии кадров в тасках ссылаются на кадр, а не на датасет, — сдадутся на место.
+    Замки — сначала таски, потом датасеты: в этом же порядке их берёт «Готово»."""
     db, project, err = _resolve(code, "admin")
     if err:
         return err
     try:
+        user = current_user(db)
+        source, target, err = _transfer_datasets(db, project, dataset_id, json_body().get("target_dataset_id"))
+        if err:
+            return err
+        held = {uuid.UUID(t["id"]) for t in _dataset_usage(db, project, source)["tasks"]}
+        db.rollback()  # отпустить замок датасетов до замка тасок
+        locked = _lock_tasks(db, held) if held else []
+        if locked is None:
+            return jsonify({"error": "Одна из тасок датасета сейчас сдаётся или меняет состояние. Повторите через минуту.",
+                            "code": "task_busy"}), 409
+        for task_id in locked:
+            if video_busy.current(video_busy.task_key(task_id)) is not None:
+                return jsonify({"error": "Одна из тасок датасета сдаётся — дождитесь конца.", "code": "task_handover"}), 409
         source, target, err = _transfer_datasets(db, project, dataset_id, json_body().get("target_dataset_id"))
         if err:
             return err
@@ -1378,18 +1408,24 @@ def merge_datasets(code, dataset_id):
         if busy:
             return jsonify({"error": busy, "code": "project_busy"}), 409
         usage = _dataset_usage(db, project, source)
-        if usage["tasks"]:
-            names = ", ".join(t["name"] for t in usage["tasks"])
-            return jsonify({"error": f"Датасет держат незакрытые таски: {names}. Закройте их.", "code": "dataset_held"}), 409
+        if {uuid.UUID(t["id"]) for t in usage["tasks"]} - set(locked):
+            return jsonify({"error": "Состав тасок датасета изменился. Откройте слияние заново.", "code": "tasks_changed"}), 409
         if usage["unbuilt_sets"]:
             names = ", ".join(usage["unbuilt_sets"])
             return jsonify({"error": f"Датасет выбран в несобранных наборах: {names}. Измените их отбор.", "code": "dataset_in_sets"}), 409
         moved = db.execute(update(Image).where(Image.dataset_id == source.id).values(dataset_id=target.id)).rowcount
         db.execute(update(Image).where(Image.dataset_before_delete == source.id).values(dataset_before_delete=target.id))
         db.execute(update(Task).where(Task.target_dataset_id == source.id).values(target_dataset_id=target.id))
+        # В историю тасок: разметчик увидит, куда теперь уходят его кадры
+        for task in usage["tasks"]:
+            db.add(TaskEvent(task_id=uuid.UUID(task["id"]), user_id=user.id if user else None, kind="dataset_merged",
+                             payload={"from": source.name, "to": target.name, "target": task["target"]}))
         db.delete(source)
         db.commit()
-        return jsonify({"moved": moved, "target_id": str(target.id)})
+        # Открытые страницы тасок перечитают приёмник сразу (s — как смена состава)
+        for task in usage["tasks"]:
+            live.notify(db, "task", uuid.UUID(task["id"]), project.id, u=str(user.id), s="dataset")
+        return jsonify({"moved": moved, "target_id": str(target.id), "tasks": len(usage["tasks"])})
     finally:
         db.close()
 
