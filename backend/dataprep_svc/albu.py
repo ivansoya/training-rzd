@@ -201,15 +201,21 @@ def build_op(op, args, chance=0.5):
         raise ValueError(f"Узел «{op}»: {exc}") from exc
 
 
-def compose(ops, *, with_boxes=True, with_masks=False, min_visibility=0.15,
-            trace=False):
+def compose(ops, *, with_boxes=True, min_visibility=0.15, trace=False):
     """Цепочка трансформов с правилами переноса разметки.
 
     ``min_visibility`` — сколько объекта должно остаться в кадре, чтобы его
     разметка ещё что-то значила. Объект, от которого осталось пять процентов,
     учит модель находить угол вагона и называть его вагоном.
+
+    Контуры едут ключом ``polygons`` и подрезаются после каждого шага — см.
+    ``shapes.py``. ``polygons_ok`` у готовой цепочки — все ли её шаги умеют
+    это точно; узел без этого умения получит отказ, а не приблизительный
+    контур.
     """
     import albumentations as A
+
+    from dataprep_svc import ops as own
 
     steps = [build_op(o["op"], o.get("args"), o.get("chance", 0.5)) for o in ops]
     kwargs = {}
@@ -220,15 +226,13 @@ def compose(ops, *, with_boxes=True, with_masks=False, min_visibility=0.15,
             min_visibility=float(min_visibility),
             clip=True,
         )
-    # Маски не требуют своих параметров: albumentations возит их вместе с
-    # картинкой тем же преобразованием. Контур мы снимаем обратно сами —
-    # см. ``masks.py``.
-    #
     # Запись сработавших трансформов случайность не трогает: на одном зерне
     # картинка побайтно та же, что без неё (tests/unit/test_node_preview.py).
     if trace:
         kwargs["save_applied_params"] = True
-    return A.Compose(steps, **kwargs)
+    pipeline = own.PolygonCompose(steps, **kwargs)
+    pipeline.polygons_ok = all(own.polygons_ok(s) for s in steps)
+    return pipeline
 
 
 class NotReproducible(RuntimeError):

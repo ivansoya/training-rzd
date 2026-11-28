@@ -47,7 +47,12 @@ class Cancelled(Exception):
 # Образец из кадра проекта
 # --------------------------------------------------------------------------- #
 def sample_of(image, anns, export_id, want, read=True):
-    """Кадр и его разметка в том виде, в каком их берёт исполнитель графа."""
+    """Кадр и его разметка в том виде, в каком их берёт исполнитель графа.
+
+    Контур едет контуром и в боксовом наборе: рамку из него снимает
+    ``lines_of`` уже на выходе, по контуру после всех узлов. Рамка,
+    снятая до поворота и повёрнутая, вышла бы шире объекта.
+    """
     boxes, polys = [], []
     for ann in anns:
         cls = export_id.get(ann.class_id)
@@ -55,20 +60,17 @@ def sample_of(image, anns, export_id, want, read=True):
             continue
         kind = ann.ann_type or "bbox"
         geometry = ann.geometry or {}
-        if want == "polygon":
-            if kind != "polygon":
-                continue   # бокс в сегментацию не идёт — см. common.selection
+        if kind == "polygon":
             parts = polylib.parts_of(geometry)
             if parts:
                 polys.append((cls, parts))
             continue
-        if kind == "polygon":
-            geometry = polylib.bounds(polylib.parts_of(geometry)) or {}
+        if want == "polygon":
+            continue   # бокс в сегментацию не идёт — см. common.selection
         line = sel_lib.box_line(cls, geometry, image.width, image.height)
         if line is None:
             continue
-        _, cx, cy, bw, bh = line.split()
-        boxes.append((cls, float(cx), float(cy), float(bw), float(bh)))
+        boxes.append(_box_of(line))
 
     picture = None
     if read:
@@ -85,7 +87,15 @@ def lines_of(sample, want, width, height):
             if line:
                 out.append(line)
         return out
-    for cls, cx, cy, bw, bh in sample.boxes:
+    # Рамка контура — тем же расчётом, что у выгрузки без графа
+    # (``selection.row_line``): иначе кадр «как есть» и он же после узла
+    # цвета получили бы разные рамки.
+    boxes = list(sample.boxes)
+    for cls, parts in sample.polys:
+        line = sel_lib.box_line(cls, polylib.bounds(parts) or {}, width, height)
+        if line is not None:
+            boxes.append(_box_of(line))
+    for cls, cx, cy, bw, bh in boxes:
         cx = min(max(cx, 0.0), 1.0)
         cy = min(max(cy, 0.0), 1.0)
         bw = min(max(bw, 0.0), 1.0)
@@ -94,6 +104,12 @@ def lines_of(sample, want, width, height):
             continue
         out.append(f"{cls} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n")
     return out
+
+
+def _box_of(line):
+    """Строка YOLO-бокса → (класс, cx, cy, w, h)."""
+    cls, cx, cy, bw, bh = line.split()
+    return (int(cls), float(cx), float(cy), float(bw), float(bh))
 
 
 # --------------------------------------------------------------------------- #
@@ -218,7 +234,6 @@ def build(db, job, *, on_beat=None):
         compiled_of[version_id] = engine.compile_graph(
             version.doc, loader,
             min_visibility=float(tset.spec.get("min_visibility", 0.15)),
-            with_masks=(want == "polygon"),
         )
 
     # План: одна запись на (строка, источник). Считается до первой картинки —

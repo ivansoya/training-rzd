@@ -21,7 +21,7 @@ def e(a, b, out="out", into="in"):
 
 
 def go(doc, node, load=None, seed="t"):
-    compiled = engine.compile_graph(doc, load, with_masks=True, trace=True)
+    compiled = engine.compile_graph(doc, load, trace=True)
     ins, out = preview.ends(doc, load or (lambda *_: None), node)
     feed = {s: testframe.sample() for s in preview.upstream(doc, node)}
     return compiled, preview.run(

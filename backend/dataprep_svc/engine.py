@@ -17,7 +17,7 @@ s из N номеров попадает s·N с точностью до еди�
 """
 from itertools import zip_longest
 
-from dataprep_svc import albu, masks, registry
+from dataprep_svc import albu, registry, shapes
 from dataprep_svc.graph import plan as planlib
 from dataprep_svc.graph import rng, schema
 
@@ -29,9 +29,10 @@ class Sample:
     """Кадр и его разметка на любом участке графа.
 
     ``boxes`` — нормированные YOLO-рамки, ``polys`` — кольца в пикселях
-    картинки. Оба вида везутся вместе: полигон всегда несёт и свою
-    охватывающую рамку, потому что по ней стоит подпись класса и по ней же
-    считает боксовая выгрузка.
+    картинки. Контур едет контуром и в боксовом наборе: рамка из него
+    снимается только на выходе (``builder.lines_of``), иначе поворот
+    раздувал бы её — у повёрнутой рамки охват шире, чем у повёрнутого
+    объекта.
 
     ``prev`` и ``step`` — родословная: из какого образца получен этот и каким
     шагом (``{"node", "fired"}`` у преобразования, ``{"node", "copy"}`` у
@@ -101,8 +102,7 @@ class Compiled:
         self.pipelines = {}
 
 
-def compile_graph(doc, load_version=None, *, min_visibility=0.15,
-                  with_masks=False, trace=False):
+def compile_graph(doc, load_version=None, *, min_visibility=0.15, trace=False):
     """Разложить граф в план и заранее собрать все преобразования.
 
     Преобразования собираются один раз на сборку, а не на каждый кадр: сборка
@@ -122,8 +122,7 @@ def compile_graph(doc, load_version=None, *, min_visibility=0.15,
         if not ops:
             continue
         compiled.pipelines[node["id"]] = albu.compose(
-            ops, with_boxes=True, with_masks=with_masks,
-            min_visibility=min_visibility, trace=trace,
+            ops, with_boxes=True, min_visibility=min_visibility, trace=trace,
         )
     return compiled
 
@@ -166,27 +165,28 @@ def _ops_of(node):
 def apply(compiled, node, sample, seed):
     """Прогнать образец через узел. ``None`` — от разметки ничего не осталось.
 
-    Контуры едут масками: albumentations крутит их вместе с картинкой, а
-    обратно кольца снимает ``masks.vectorize``. Сечение краем кадра и разрыв
-    объекта на части обрабатываются сами собой — см. шапку ``masks.py``.
+    Контуры едут вершинами: каждый геометрический шаг переносит их своей
+    матрицей и подрезает краем кадра, цветовой их не трогает — см. шапку
+    ``shapes.py``. Объект, от которого после узла осталось меньше
+    ``min_visibility`` набора, выпадает.
     """
     pipeline = compiled.pipelines.get(node["id"])
     if pipeline is None:
         return sample
+    if sample.polys and not getattr(pipeline, "polygons_ok", False):
+        raise ValueError(
+            f"Узел {node_label(node)} не умеет точно переносить контуры."
+        )
 
     albu.seed_compose(pipeline, seed)
-    h, w = sample.image.shape[:2]
 
     payload = {
         "image": sample.image,
         "bboxes": [b[1:] for b in sample.boxes],
         "class_labels": [b[0] for b in sample.boxes],
     }
-    rings = []
     if sample.polys:
-        cut = sample.polys[: masks.MAX_MASKS_PER_SAMPLE]
-        rings = [masks.rasterize(parts, w, h) for _, parts in cut]
-        payload["masks"] = rings
+        payload["polygons"] = shapes.wrap(sample.polys)
 
     done = pipeline(**payload)
 
@@ -195,16 +195,7 @@ def apply(compiled, node, sample, seed):
         (int(cls), *tuple(box))
         for cls, box in zip(done.get("class_labels", []), done.get("bboxes", []))
     ]
-    polys = []
-    if rings:
-        for (cls, _), before, after in zip(
-            sample.polys, rings, done.get("masks", [])
-        ):
-            if masks.visible_share(before, after) < compiled.min_visibility:
-                continue
-            parts = masks.vectorize(after)
-            if parts:
-                polys.append((cls, parts))
+    polys = shapes.finish(done.get("polygons") or [], compiled.min_visibility)
 
     # Без записи (сборка) — ``None``: «не знаю», а не «ничего не сработало».
     applied = done.get("applied_transforms")

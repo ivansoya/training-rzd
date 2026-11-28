@@ -4,6 +4,13 @@
 не тем способом. Наследуемся от её же ``DualTransform`` и зовём её же функции
 кропа: геометрию, пересчёт разметки и посадку на зерно она делает правильно, и
 переписывать это ради одной новой мерки было бы глупо.
+
+Полигонов библиотека не знает вовсе. Поэтому у каждого геометрического узла
+каталога здесь есть одноимённый наследник с ключом данных ``polygons``: вершины
+он везёт своей же функцией ключевых точек, а ``PolygonCompose`` подрезает их
+краем кадра после каждого шага. Имена те же нарочно — ``albu._cls`` ищет
+сперва здесь, и сохранённые графы получают точные контуры без правки.
+Геометрия — в ``shapes.py``.
 """
 import os
 
@@ -13,8 +20,103 @@ import albumentations as A
 import albumentations.augmentations.crops.functional as F
 import numpy as np
 
+from dataprep_svc import shapes
 
-class RandomAreaCrop(A.DualTransform):
+
+class PolygonTarget:
+    """Ключ данных ``polygons``: вершины контуров тем же переносом, что точки.
+
+    ``pixel_centres`` — соглашение функции точек узла (см. ``shapes.move``):
+    у отражения и матриц OpenCV целое число — центр пикселя, у кропа с
+    масштабом — угол. Ошибка здесь не видна глазом: отражение без поправки
+    промахивается ровно на пиксель, что и показал замер 28.11.2026.
+    """
+
+    pixel_centres = True
+
+    @property
+    def targets(self):
+        return {**super().targets, "polygons": self.apply_to_polygons}
+
+    def polygon_cut(self):
+        """Свой порог видимости шага. У кропа он есть, у поворота — нет."""
+        return None
+
+    def apply_to_polygons(self, polygons, **params):
+        return shapes.move(
+            polygons,
+            lambda points: self.apply_to_keypoints(points, **params),
+            frame=params["shape"], centres=self.pixel_centres,
+            cut=self.polygon_cut(),
+        )
+
+
+class PolygonCompose(A.Compose):
+    """``Compose``, который подрезает контуры после каждого шага.
+
+    Не в конце: после кропа и поворота подрезка только в конце вернула бы на
+    чёрный угол ту часть объекта, что кроп уже отрезал. Форма кадра после
+    шага видна только здесь — сам узел знает форму входа, а не выхода.
+    """
+
+    def check_data_post_transform(self, data):
+        data = super().check_data_post_transform(data)
+        if data.get("polygons"):
+            h, w = data["image"].shape[:2]
+            data["polygons"] = shapes.clip(data["polygons"], w, h)
+        return data
+
+
+def polygons_ok(step):
+    """Везёт ли шаг контуры точно: цвет их не трогает, геометрия — наша."""
+    return isinstance(step, A.ImageOnlyTransform) or "polygons" in step.targets
+
+
+class HorizontalFlip(PolygonTarget, A.HorizontalFlip):
+    pass
+
+
+class Rotate(PolygonTarget, A.Rotate):
+    pass
+
+
+class ShiftScaleRotate(PolygonTarget, A.ShiftScaleRotate):
+    pass
+
+
+class Perspective(PolygonTarget, A.Perspective):
+    pass
+
+
+class RandomSizedBBoxSafeCrop(PolygonTarget, A.RandomSizedBBoxSafeCrop):
+    """Кадрирование, которое бережёт и контуры, а не только рамки.
+
+    Библиотека выбирает окно по ``bboxes``. Контуры туда не попадают, и
+    кадр с одними полигонами она резала как попало, а потом растягивала в
+    квадрат. Здесь окно выбирается по рамкам вместе с охватом контуров.
+    Масштаб у её функции точек — ``x * s``, как у ``cv2.resize``: углы.
+    """
+
+    pixel_centres = False
+
+    def get_params_dependent_on_data(self, params, data):
+        h, w = params["shape"][:2]
+        extra = []
+        for s in data.get("polygons") or ():
+            box = shapes.bounds(s.parts) if s.parts else None
+            if box is not None:
+                x0, y0, x1, y1 = box
+                extra.append([max(x0, 0.0) / w, max(y0, 0.0) / h,
+                              min(x1, w) / w, min(y1, h) / h])
+        if not extra:
+            return super().get_params_dependent_on_data(params, data)
+        own = np.asarray(data.get("bboxes", ()), dtype=float)
+        own = own[:, :4] if own.ndim == 2 else np.zeros((0, 4))
+        union = np.vstack([own, np.asarray(extra)])
+        return super().get_params_dependent_on_data(params, {**data, "bboxes": union})
+
+
+class RandomAreaCrop(PolygonTarget, A.DualTransform):
     """Случайный кусок кадра с порогом видимости объекта.
 
     Чем отличается от соседей по палитре:
@@ -38,6 +140,9 @@ class RandomAreaCrop(A.DualTransform):
     с неё надо строже: объект, от которого осталась половина, ещё узнаваем, а
     от которого четверть — уже нет.
     """
+
+    # Кроп — сдвиг на целое число пикселей: соглашение о центрах тут ни при чём.
+    pixel_centres = False
 
     def __init__(self, scale=(0.6, 0.9), min_visibility=0.5, p=0.5):
         super().__init__(p=p)
@@ -70,6 +175,14 @@ class RandomAreaCrop(A.DualTransform):
             bboxes, crop_coords, params["shape"][:2], normalized_input=True
         )
         return moved[visible(moved) >= self.min_visibility]
+
+    def apply_to_keypoints(self, keypoints, crop_coords, **params):
+        return F.crop_keypoints_by_coords(keypoints, crop_coords)
+
+    def polygon_cut(self):
+        # Тот же порог, что у рамок. До 28.11.2026 контуры его не знали и
+        # проходили по общему 0,15 набора.
+        return self.min_visibility
 
     def get_transform_init_args_names(self):
         return ("scale", "min_visibility")

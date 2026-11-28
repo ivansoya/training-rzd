@@ -872,9 +872,7 @@ def node_preview():
         loader = _loader(db)
         try:
             ins, out = previewlib.ends(doc, loader, node_id)
-            compiled = engine.compile_graph(
-                doc, loader, with_masks=True, trace=True
-            )
+            compiled = engine.compile_graph(doc, loader, trace=True)
             got = previewlib.run(
                 compiled, feed, image_id, ins=ins, out=out,
                 seed=f"preview:{int(data.get('seed') or 0)}",
