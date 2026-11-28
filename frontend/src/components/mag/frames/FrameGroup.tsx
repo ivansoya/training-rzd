@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { imageThumbUrl } from "../../../auth/api";
 import { projectImageIds, projectImages } from "../../../api/gallery";
 import type { ImagesQuery, ProjectImage } from "../../../api/gallery";
@@ -9,8 +9,8 @@ import { count, ru } from "../../ru";
 import { DatasetFocus } from "./DatasetFocus";
 import { FrameTile } from "./FrameTile";
 import type { Overlays, TilePick } from "./FrameTile";
-import { GAP, gridLayout, visibleRows } from "./layout";
 import { MORE, useGroupFrames } from "./useGroupFrames";
+import { VirtualGrid } from "./VirtualGrid";
 
 export interface GroupDef {
   key: string;
@@ -168,7 +168,7 @@ export function FrameGroup({ def, code, base, filterKey, ov, tile, collapsed, on
           {g.error ? <p className="fr-note err">{g.error}</p>
             : total === 0 ? <p className="fr-note">Под отбор не подошёл ни один кадр группы.</p>
               : (
-                <VirtualGrid items={g.items} rest={rest} tile={tile} ov={ov} loading={g.loading}
+                <FrameGrid items={g.items} rest={rest} tile={tile} ov={ov} loading={g.loading}
                   onOpen={setViewer} onMore={() => g.more()}
                   pick={pickable ? (i) => ({ on: here && pickable.has(g.items[i].id), active: here,
                     onPick: (shift) => pickAt(i, shift) }) : undefined} />
@@ -204,8 +204,8 @@ export function FrameGroup({ def, code, base, filterKey, ov, tile, collapsed, on
   );
 }
 
-/** Сетка рядами: высота — за все ряды, отрисованы только попавшие в окно. */
-function VirtualGrid({ items, rest, tile, ov, loading, onOpen, onMore, pick }: {
+/** Кадры группы и плитка «показать ещё» — в сетке, что держит в DOM только видимые ряды. */
+function FrameGrid({ items, rest, tile, ov, loading, onOpen, onMore, pick }: {
   items: ProjectImage[];
   rest: number;
   tile: number;
@@ -215,77 +215,22 @@ function VirtualGrid({ items, rest, tile, ov, loading, onOpen, onMore, pick }: {
   onMore: () => void;
   pick?: (i: number) => TilePick;
 }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  const [range, setRange] = useState<[number, number]>([0, 0]);
-
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    setWidth(el.clientWidth);
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const lay = gridLayout(width || 1, tile, GAP);
-  const cells = items.length + (rest > 0 ? 1 : 0);
-  const rows = Math.ceil(cells / lay.cols);
-
-  useEffect(() => {
-    const el = box.current;
-    if (!el || !width) return;
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const top = el.getBoundingClientRect().top;
-      const next = visibleRows(top, window.innerHeight, lay.stride, rows);
-      setRange((cur) => (cur[0] === next[0] && cur[1] === next[1] ? cur : next));
-    };
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(measure); };
-    measure();
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onScroll);
-    return () => {
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
-  }, [width, lay.stride, rows]);
-
-  const [r0, r1] = range;
-  const from = r0 * lay.cols;
-  const to = Math.min(cells, r1 * lay.cols);
-  const height = rows ? rows * lay.stride - GAP : 0;
-
   return (
-    <div ref={box} className="fr-grid-box" style={{ height }}>
-      {width > 0 && (
-        <div className="fr-grid" style={{
-          transform: `translateY(${r0 * lay.stride}px)`,
-          gridTemplateColumns: `repeat(${lay.cols}, minmax(0, 1fr))`,
-          gridAutoRows: `${lay.rowH}px`,
-          gap: GAP,
-        }}>
-          {Array.from({ length: Math.max(0, to - from) }, (_, k) => {
-            const i = from + k;
-            if (i < items.length) {
-              const im = items[i];
-              return <FrameTile key={im.id} im={im} ov={ov} onOpen={() => onOpen(i)} pick={pick?.(i)} />;
-            }
-            return (
-              <button key="more" type="button" className="fr-tile fr-more" disabled={loading} onClick={onMore}
-                title={`Показать ещё ${ru(Math.min(MORE, rest))} из ${ru(rest)}`}>
-                {items.length > 0 && <img src={imageThumbUrl(items[items.length - 1].id)} alt="" loading="lazy" />}
-                <span className="fr-more-in">
-                  <b className="ui-mono">+{ru(rest)}</b>
-                  <span>{loading ? "загружаю…" : "показать ещё"}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <VirtualGrid count={items.length + (rest > 0 ? 1 : 0)} tile={tile} cell={(i) => {
+      if (i < items.length) {
+        const im = items[i];
+        return <FrameTile key={im.id} im={im} ov={ov} onOpen={() => onOpen(i)} pick={pick?.(i)} />;
+      }
+      return (
+        <button key="more" type="button" className="fr-tile fr-more" disabled={loading} onClick={onMore}
+          title={`Показать ещё ${ru(Math.min(MORE, rest))} из ${ru(rest)}`}>
+          {items.length > 0 && <img src={imageThumbUrl(items[items.length - 1].id)} alt="" loading="lazy" />}
+          <span className="fr-more-in">
+            <b className="ui-mono">+{ru(rest)}</b>
+            <span>{loading ? "загружаю…" : "показать ещё"}</span>
+          </span>
+        </button>
+      );
+    }} />
   );
 }

@@ -6,7 +6,7 @@
 """
 import pytest
 
-from dataprep_svc.samples import boxes_of, classes_in, inside, pick, tally
+from dataprep_svc.samples import boxes_of, classes_in, inside, pick, tally, thumb
 
 
 def rows():
@@ -147,3 +147,29 @@ def test_путь_внутри_набора_разрешён(tmp_path):
     (tmp_path / "images").mkdir()
     (tmp_path / "images" / "a.jpg").write_bytes(b"x")
     assert inside(str(tmp_path), "images/a.jpg") is not None
+
+
+def test_превью_образца_мелкое_и_с_теми_же_пропорциями(tmp_path):
+    """Плитка грузит превью, а не образец в полный размер камеры.
+
+    Пропорции обязаны остаться: слой рамок на плитке считается по размеру
+    образца, и превью другой формы обрезалось бы под ``cover`` иначе.
+    """
+    from io import BytesIO
+
+    from PIL import Image
+
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (1920, 1400), (40, 120, 200)).save(path, "JPEG", quality=95)
+    data = thumb(str(path))
+    with Image.open(BytesIO(data)) as small:
+        assert small.format == "JPEG"
+        assert max(small.size) == 320
+        assert abs(small.size[0] / small.size[1] - 1920 / 1400) < 0.01
+    assert len(data) < path.stat().st_size
+
+
+def test_превью_не_картинки_это_none(tmp_path):
+    path = tmp_path / "a.jpg"
+    path.write_bytes(b"not an image")
+    assert thumb(str(path)) is None

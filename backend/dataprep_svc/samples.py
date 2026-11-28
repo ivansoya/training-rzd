@@ -20,6 +20,7 @@
 Считающая часть — ``pick`` и ``boxes_of`` — не знает ни базы, ни файлов, и
 закрыта числами в ``tests/unit/test_samples_view.py``.
 """
+import io
 import json
 import os
 
@@ -218,3 +219,29 @@ def read_label(root, row):
             return fh.read()
     except OSError:
         return ""
+
+
+def thumb(path, side=None, quality=None):
+    """Плитка галереи: JPEG не длиннее ``side`` — байтами, или ``None``.
+
+    Образец лежит в полном размере: с камер 1920×1400 и 2688×1520, 0,6–1 МБ,
+    а плитка в галерее — 170 px. Полными файлами первый экран train и val —
+    это 75 МБ и сто двадцать распакованных кадров в браузере, с каждым
+    «показать ещё» на двести больше. Превью делается на лету: ``draft``
+    распаковывает JPEG сразу уменьшенным, выходит ~14 мс и ~12 КБ на образец.
+    Класть его на том рядом с замороженным набором незачем — его держит кеш
+    браузера.
+    """
+    from PIL import Image
+
+    side = side or config.THUMB_MAX_SIDE
+    try:
+        with Image.open(path) as img:
+            img.draft("RGB", (side * 2, side * 2))
+            small = img.convert("RGB")
+        small.thumbnail((side, side), Image.LANCZOS)
+        buf = io.BytesIO()
+        small.save(buf, "JPEG", quality=quality or config.THUMB_QUALITY)
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None

@@ -8,9 +8,13 @@ import type { Sample, SamplesTally, SetClass } from "../../../api/trainsets";
 import { Button, Check, Chip, ChipToggle, Icon, Popover, Seg, Swatch, cx } from "../../../ui";
 import { count, ru } from "../../ru";
 import ShapeMini from "../ShapeMini";
-import { useGroupFrames } from "../frames/useGroupFrames";
+import { MORE, useGroupFrames } from "../frames/useGroupFrames";
+import { VirtualGrid } from "../frames/VirtualGrid";
 import { SampleLightbox, pathText } from "./SampleLightbox";
 import { TRAIN, VAL } from "./sets";
+
+/** Плитка не уже 168 px — как прежняя сетка `auto-fill` до окна рядов. */
+const TILE = 168;
 
 type Part = "train" | "val";
 type Kind = "all" | "orig" | "copy";
@@ -122,6 +126,7 @@ function SampleGroup({ part, code, setId, look, names, onMatched }: {
   const total = g.matched ?? 0;
   const rest = total - g.items.length;
   const src = useMemo(() => (s: Sample) => setsApi.sampleUrl(code, setId, s.file), [code, setId]);
+  const thumb = (s: Sample) => setsApi.sampleThumbUrl(code, setId, s.file);
   const copies = g.items.filter((s) => s.ops.length).length;
 
   return (
@@ -140,16 +145,17 @@ function SampleGroup({ part, code, setId, look, names, onMatched }: {
         <div className="fr-in">
           {g.error ? <p className="fr-note err">{g.error}</p>
             : g.matched === 0 ? <p className="fr-note">Под отбор не подошёл ни один образец.</p> : (
-              <div className="ts-grid">
-                {g.items.map((s, i) => <SampleTile key={s.file} s={s} src={src(s)} onOpen={() => setViewer(i)} />)}
-                {rest > 0 && (
-                  <button type="button" className="fr-tile fr-more" disabled={g.loading} onClick={() => g.more()}
-                    title={`Показать ещё ${ru(Math.min(200, rest))} из ${ru(rest)}`}>
-                    {g.items.length > 0 && <img src={src(g.items[g.items.length - 1])} alt="" loading="lazy" />}
+              <VirtualGrid count={g.items.length + (rest > 0 ? 1 : 0)} tile={TILE} cell={(i) => {
+                const s = g.items[i];
+                if (s) return <SampleTile key={s.file} s={s} src={thumb(s)} onOpen={() => setViewer(i)} />;
+                return (
+                  <button key="more" type="button" className="fr-tile fr-more" disabled={g.loading} onClick={() => g.more()}
+                    title={`Показать ещё ${ru(Math.min(MORE, rest))} из ${ru(rest)}`}>
+                    {g.items.length > 0 && <img src={thumb(g.items[g.items.length - 1])} alt="" loading="lazy" />}
                     <span className="fr-more-in"><b className="ui-mono">+{ru(rest)}</b><span>{g.loading ? "загружаю…" : "показать ещё"}</span></span>
                   </button>
-                )}
-              </div>
+                );
+              }} />
             )}
         </div>
       </div>

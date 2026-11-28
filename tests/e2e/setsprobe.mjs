@@ -30,7 +30,7 @@ await page.keyboard.press("Escape");
 const name = process.env.SET || "qa-aug G1 граф";
 await page.locator(".ts-row", { hasText: name }).first().click();
 await page.waitForSelector(".ts-pass", { timeout: 20000 });
-await page.waitForSelector(".ts-grid .fr-tile", { timeout: 20000 });
+await page.waitForSelector(".ts-gal .fr-tile:not(.fr-more)", { timeout: 20000 });
 await page.waitForTimeout(1500);
 await page.screenshot({ path: `${OUT}/s-page.png`, fullPage: true });
 await page.locator(".ts-recipe").scrollIntoViewIfNeeded();
@@ -46,7 +46,7 @@ if (await copy.count()) {
   await page.waitForTimeout(1200);
   await page.locator(".ts-gal").screenshot({ path: `${OUT}/s-copies.png` });
 }
-await page.locator(".ts-grid .fr-tile").first().click();
+await page.locator(".ts-gal .fr-tile:not(.fr-more)").first().click();
 await page.waitForSelector(".ts-lbx", { timeout: 10000 });
 await page.waitForTimeout(900);
 await page.screenshot({ path: `${OUT}/s-lightbox.png` });

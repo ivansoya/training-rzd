@@ -1062,8 +1062,6 @@ a.pcard:hover { border-color: var(--input); }
 .ts-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .ts-gal { overflow: visible; }
 .ts-groups { display: flex; flex-direction: column; gap: 10px; padding: 4px 14px 14px; }
-.ts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 6px; margin: 6px 2px; }
-.ts-grid > .fr-tile { aspect-ratio: 4 / 3; height: auto; }
 .ts-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .fr-split.ts-copy { background: color-mix(in srgb, var(--c4) 75%, var(--stage)); color: var(--on-swatch); }
 .ts-recipe .ui-card-b { display: flex; flex-direction: column; gap: 6px; }

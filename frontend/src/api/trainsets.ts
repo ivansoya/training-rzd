@@ -291,3 +291,7 @@ export const samples = (code: string, setId: string, q: SamplesQuery = {}) => {
 /** Файл из папки набора. Путь тот же, что в манифесте. */
 export const sampleUrl = (code: string, setId: string, path: string) =>
   `/api/projects/${encodeURIComponent(code)}/trainsets/${setId}/file?path=${encodeURIComponent(path)}`;
+
+/** Превью файла набора для плитки — 320 px вместо образца в полный размер камеры. */
+export const sampleThumbUrl = (code: string, setId: string, path: string) =>
+  `${sampleUrl(code, setId, path)}&thumb=1`;

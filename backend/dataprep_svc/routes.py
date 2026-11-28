@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, Response, jsonify, request, send_file
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -1452,7 +1452,10 @@ def set_samples(code, set_id):
 
 @bp.get("/api/projects/<code>/trainsets/<set_id>/file")
 def set_file(code, set_id):
-    """Один файл собранного набора. Путь проверяется, а не берётся на веру."""
+    """Один файл собранного набора. Путь проверяется, а не берётся на веру.
+
+    ``thumb=1`` — плитка галереи, 320 px вместо полного образца.
+    """
     db, project, user, err = _resolve(code)
     if err:
         return err
@@ -1464,7 +1467,16 @@ def set_file(code, set_id):
         full = samples_lib.inside(root, request.args.get("path") or "")
         if full is None or not os.path.isfile(full):
             return jsonify({"error": "Файла нет."}), 404
-        return send_file(full, conditional=True)
+        small = samples_lib.thumb(full) if request.args.get("thumb") == "1" else None
+        # Не картинка — отдаём как есть, плитка покажет что сможет.
+        resp = (Response(small, mimetype="image/jpeg") if small is not None
+                else send_file(full, conditional=True))
+        # Готовый набор на месте не пересобирается: файлы под его uuid
+        # больше не меняются. Без этого заголовка галерея переспрашивает
+        # каждую плитку, вернувшуюся в окно при прокрутке.
+        if tset.status == "ready":
+            resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return resp
     finally:
         db.close()
 
