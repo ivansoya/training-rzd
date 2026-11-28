@@ -12,6 +12,7 @@
 сперва здесь, и сохранённые графы получают точные контуры без правки.
 Геометрия — в ``shapes.py``.
 """
+import math
 import os
 
 os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
@@ -144,12 +145,14 @@ class RandomAreaCrop(PolygonTarget, A.DualTransform):
     # Кроп — сдвиг на целое число пикселей: соглашение о центрах тут ни при чём.
     pixel_centres = False
 
-    def __init__(self, scale=(0.6, 0.9), min_visibility=0.5, p=0.5):
+    def __init__(self, scale=(0.6, 0.9), min_visibility=0.5, keep_object=False,
+                 p=0.5):
         super().__init__(p=p)
         low, high = (float(scale[0]), float(scale[1])) if len(scale) == 2 \
             else (float(scale), float(scale))
         self.scale = (min(low, high), max(low, high))
         self.min_visibility = float(min_visibility)
+        self.keep_object = bool(keep_object)
 
     def get_params_dependent_on_data(self, params, data):
         height, width = params["shape"][:2]
@@ -158,8 +161,17 @@ class RandomAreaCrop(PolygonTarget, A.DualTransform):
         crop_w = max(1, min(width, round(width * share)))
         # Окно целиком внутри кадра: чёрных поле́й от выхода за край быть не
         # должно — модель приняла бы их за часть сцены.
-        top = self.py_random.randint(0, height - crop_h)
-        left = self.py_random.randint(0, width - crop_w)
+        held = objects_in(data, width, height) if self.keep_object else []
+        if held:
+            # Жребием один объект — и окно туда, где он целиком. Без этого
+            # кроп в 55 % стороны на Искре терял каждую пятую копию: все
+            # объекты кадра уходили за край, и копия выпадала из набора.
+            x0, y0, x1, y1 = held[self.py_random.randrange(len(held))]
+            left = place(self.py_random, x0, x1, crop_w, width)
+            top = place(self.py_random, y0, y1, crop_h, height)
+        else:
+            top = self.py_random.randint(0, height - crop_h)
+            left = self.py_random.randint(0, width - crop_w)
         return {"crop_coords": (left, top, left + crop_w, top + crop_h)}
 
     def apply(self, img, crop_coords, **params):
@@ -185,7 +197,39 @@ class RandomAreaCrop(PolygonTarget, A.DualTransform):
         return self.min_visibility
 
     def get_transform_init_args_names(self):
-        return ("scale", "min_visibility")
+        return ("scale", "min_visibility", "keep_object")
+
+
+def objects_in(data, width, height):
+    """Охваты объектов кадра в пикселях: контуры и рамки, подрезанные кадром."""
+    out = []
+    for s in data.get("polygons") or ():
+        box = shapes.bounds(s.parts) if s.parts else None
+        if box is not None:
+            out.append(box)
+    boxes = np.asarray(data.get("bboxes", ()), dtype=float)
+    if boxes.ndim == 2 and len(boxes):
+        # Внутри Compose рамки уже в нормированном виде albumentations.
+        out.extend((b[0] * width, b[1] * height, b[2] * width, b[3] * height)
+                   for b in boxes[:, :4])
+    held = []
+    for x0, y0, x1, y1 in out:
+        x0, x1 = max(x0, 0.0), min(x1, float(width))
+        y0, y1 = max(y0, 0.0), min(y1, float(height))
+        if x1 > x0 and y1 > y0:
+            held.append((x0, y0, x1, y1))
+    return held
+
+
+def place(rng, low, high, size, limit):
+    """Начало окна длины ``size`` в [0, limit − size], при котором отрезок
+    [low, high] целиком внутри. Не влезает — окно по середине отрезка."""
+    first = max(0, math.ceil(high) - size)
+    last = min(limit - size, math.floor(low))
+    if first <= last:
+        return rng.randint(first, last)
+    middle = round((low + high) / 2 - size / 2)
+    return min(max(middle, 0), limit - size)
 
 
 class FractionCrop(RandomAreaCrop):

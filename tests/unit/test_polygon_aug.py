@@ -279,6 +279,26 @@ def test_безопасный_кроп_бережёт_контуры():
         assert [s.seen for s in done["polygons"]] == pytest.approx([1.0, 1.0])
 
 
+def test_кроп_держит_объект_в_окне():
+    """Объект в углу кадра: кроп в половину стороны без флажка часто уводит
+    его за край, и копия выпадает из набора; с флажком — ни разу. Для
+    контуров и для рамок одинаково."""
+    corner = np.array([[290.0, 210], [315, 210], [315, 235], [290, 235]])
+    box = (0, 302.5 / 320, 222.5 / 240, 25 / 320, 25 / 240)
+    img = np.zeros((240, 320, 3), np.uint8)
+    lost = {}
+    for keep in (False, True):
+        step = ("RandomAreaCrop", {"scale": [0.5, 0.5], "min_visibility": 0.9,
+                                   "keep_object": keep})
+        compiled = engine.compile_graph(graph(step))
+        node = compiled.by_id["n"]
+        lost[keep] = 0
+        for seed in range(20):
+            lost[keep] += not run([step], [corner], seed).polys
+            lost[keep] += not engine.apply(compiled, node, engine.Sample(img, [box], []), seed).boxes
+    assert lost[True] == 0 and lost[False] > 10
+
+
 def test_отражённый_край_не_даёт_неверный_контур():
     pipe = ops.PolygonCompose([ops.ShiftScaleRotate(
         shift_limit=0, scale_limit=(-0.5, -0.4), rotate_limit=0,
