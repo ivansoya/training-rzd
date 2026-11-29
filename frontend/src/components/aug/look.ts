@@ -3,7 +3,7 @@
 import type { IconName } from "../../ui";
 import type { CatalogueNode, NodeKind, ParamSpec } from "../../api/aug";
 
-const GROUP_ICON: Record<string, IconName> = { light: "sun", noise: "activity", weather: "snow", geometry: "rotate" };
+const GROUP_ICON: Record<string, IconName> = { light: "sun", noise: "activity", weather: "snow", geometry: "rotate", yolo: "grid" };
 
 const KIND: Record<NodeKind, [IconName, string]> = {
   source: ["database", "Начало"],
@@ -21,8 +21,11 @@ const KIND: Record<NodeKind, [IconName, string]> = {
 };
 
 // Цвет группы: свет, шум, погода, геометрия — ряды c3/c4/c5/c1, начало и конец — c2.
-// Поток кадр не меняет, только направляет, — он нейтральный.
-const GROUP_TONE: Record<string, string> = { light: "var(--c3)", noise: "var(--c4)", weather: "var(--c5)", geometry: "var(--c1)" };
+// «В стиле YOLO» — как геометрия: мозаика и аффинное двигают кадр. Поток кадр не
+// меняет, только направляет, — он нейтральный.
+const GROUP_TONE: Record<string, string> = {
+  light: "var(--c3)", noise: "var(--c4)", weather: "var(--c5)", geometry: "var(--c1)", yolo: "var(--c1)",
+};
 const KIND_TONE: Partial<Record<NodeKind, string>> = { source: "var(--c2)", input: "var(--c2)", output: "var(--c2)", mosaic: "var(--c1)" };
 export const NEUTRAL_TONE = "var(--muted-fg)";
 

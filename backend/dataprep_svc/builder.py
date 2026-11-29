@@ -112,6 +112,44 @@ def _box_of(line):
     return (int(cls), float(cx), float(cy), float(bw), float(bh))
 
 
+class Neighbours:
+    """Соседние кадры строки сборки — для мозаики, mixup и copy-paste.
+
+    Сосед берётся из тех же кадров, что идут через граф в этой строке, то есть
+    из той же половины: кадр проверки в мозаику обучения не попадёт. Выбор — по
+    жребию узла, поэтому пересборка тем же зерном берёт тех же соседей.
+    Последние прочитанные держатся в памяти: кадр, выпавший соседом дважды
+    подряд, не читается с тома второй раз.
+    """
+
+    KEEP = 8
+
+    def __init__(self, images, load):
+        self.images = list(images)
+        self.load = load
+        self.recent = {}
+
+    def pick(self, rnd, exclude=None):
+        n = len(self.images)
+        if n == 0 or (n == 1 and self.images[0].id == exclude):
+            return None
+        # Жребием по номеру, а не по списку «все, кроме себя»: на ста тысячах
+        # кадров такой список на каждого соседа стоил бы квадрата.
+        image = self.images[rnd.randrange(n)]
+        while image.id == exclude:
+            image = self.images[rnd.randrange(n)]
+        got = self.recent.pop(image.id, None)
+        if got is None:
+            got = self.load(image)
+        self.recent[image.id] = got
+        while len(self.recent) > self.KEEP:
+            self.recent.pop(next(iter(self.recent)))
+        return got
+
+    def context(self, exclude=None):
+        return engine.Context(lambda rnd: self.pick(rnd, exclude))
+
+
 # --------------------------------------------------------------------------- #
 # Файлы набора
 # --------------------------------------------------------------------------- #
@@ -290,6 +328,10 @@ def build(db, job, *, on_beat=None):
     def drop(node_id, _why):
         dropped_at.update([titles.get(node_id, node_id)])
 
+    def load(image):
+        """Соседний кадр как есть — для мозаики, mixup и copy-paste."""
+        return sample_of(image, picked.anns.get(image.id, []), picked.export_id, want)
+
     def emit(manifest, item, image, base, unit):
         """Записать образец, вышедший из графа."""
         nonlocal size_bytes
@@ -325,6 +367,7 @@ def build(db, job, *, on_beat=None):
                 # половина одна: train и val в одну сетку не попадают.
                 compiled = compiled_of[group[0]["graph_version_id"]]
                 rank_in = [engine.ranks(u["images"]) for u in group]
+                around = Neighbours([i for u in group for i in u["images"]], load)
                 for tick in zip_longest(*mosaic.spread([u["images"] for u in group], tset.seed)):
                     beat()
                     feed, owner = {}, {}
@@ -339,7 +382,7 @@ def build(db, job, *, on_beat=None):
                     made = engine.run_frame(
                         compiled, None, tset.seed,
                         "+".join(str(i.id) for i in tick if i is not None),
-                        feed=feed, on_drop=drop,
+                        feed=feed, on_drop=drop, ctx=around.context(),
                     )
                     for _out_node, item in made:
                         # Сетка названа по кадру первого входа — по нему же
@@ -356,6 +399,7 @@ def build(db, job, *, on_beat=None):
             prefix = prefix_of(unit)
             # Ранг внутри строки: «Разделитель долями» держит доли по нему.
             rank_of = engine.ranks(unit["images"])
+            around = Neighbours(unit["images"], load) if compiled is not None else None
 
             for image in unit["images"]:
                 beat()
@@ -392,6 +436,7 @@ def build(db, job, *, on_beat=None):
                 made = engine.run_frame(
                     compiled, base, tset.seed, str(image.id),
                     source=unit["source_node"], on_drop=drop,
+                    ctx=around.context(image.id),
                 )
                 for _out_node, item in made:
                     emit(manifest, item, image, base, unit)

@@ -862,12 +862,26 @@ def node_preview():
                     feed[source] = extra
                     ids.append(str(other.id))
             image_id = "+".join(ids)
+
+            def neighbour(rnd, project=project, around=image.id):
+                # Сосед для мозаики и mixup — другой кадр того же проекта,
+                # подобранный солью от жребия узла: то же зерно — тот же сосед.
+                try:
+                    other, extra, _ = _project_frame(
+                        db, project, None, salt=f"{around}:n{rnd.getrandbits(32)}"
+                    )
+                except (OSError, ValueError):
+                    return None
+                return extra if other is not None else None
         else:
             classes = list(testframe.CLASSES)
             where = {"kind": "test", "width": testframe.W,
                      "height": testframe.H}
             feed = {source: testframe.sample() for source in sources}
             image_id = "test"
+
+            def neighbour(rnd):
+                return testframe.sample()
 
         loader = _loader(db)
         try:
@@ -876,6 +890,7 @@ def node_preview():
             got = previewlib.run(
                 compiled, feed, image_id, ins=ins, out=out,
                 seed=f"preview:{int(data.get('seed') or 0)}",
+                ctx=engine.Context(neighbour),
             )
         except (GraphError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400

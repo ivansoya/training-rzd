@@ -83,6 +83,14 @@ def resolve(op):
         _CACHE[op] = got
         return got
 
+    if item.get("own"):
+        # Свой узел (yolo_ops.py): имена параметров — наши, подбирать нечего.
+        got = {"available": True, "reason": None, "params": {
+            key: {"name": key, "pair": None} for key in item["params"]
+        }}
+        _CACHE[op] = got
+        return got
+
     sig = signature_of(op)
     if sig is None:
         got = {
@@ -130,7 +138,7 @@ def catalogue():
     lib = available()
     out = []
     for item in registry.CATALOGUE:
-        info = resolve(item["op"]) if lib else {
+        info = resolve(item["op"]) if lib or item.get("own") else {
             "available": False,
             "reason": "albumentations на сервере не поднялась.",
             "params": {},

@@ -98,9 +98,10 @@ def trail(item):
     return steps[::-1]
 
 
-def run(compiled, feed, image_id, *, ins, out, seed, limit=LIMIT):
+def run(compiled, feed, image_id, *, ins, out, seed, limit=LIMIT, ctx=None):
     """Прогнать такт ``feed`` ({источник: образец}) и снять образцы с выхода
-    узла ``out``.
+    узла ``out``. ``ctx`` — соседние кадры для мозаики и mixup
+    (``engine.Context``).
 
     Возвращает ``None``, если кадр до узла не доходит ни при каком номере
     (узел не подключён или ветка с нулевой долей), иначе словарь:
@@ -128,7 +129,7 @@ def run(compiled, feed, image_id, *, ins, out, seed, limit=LIMIT):
         dropped[node_id] = dropped.get(node_id, 0) + 1
 
     engine.run_frame(compiled, None, chosen, image_id, feed=feed,
-                     peek=peek, on_drop=lost)
+                     peek=peek, on_drop=lost, ctx=ctx)
     made = leaving(compiled, peek, out)
     entering = {id(x) for n in ins for x in arriving(compiled, peek, n)}
     shown = []

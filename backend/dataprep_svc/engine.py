@@ -17,7 +17,7 @@ s из N номеров попадает s·N с точностью до еди�
 """
 from itertools import zip_longest
 
-from dataprep_svc import albu, registry, shapes
+from dataprep_svc import albu, registry, shapes, yolo_ops
 from dataprep_svc.graph import plan as planlib
 from dataprep_svc.graph import rng, schema
 
@@ -73,6 +73,39 @@ class Sample:
         return not self.boxes and not self.polys
 
 
+class Context:
+    """Что узлу нужно сверх своего образца.
+
+    ``neighbour(rnd)`` — другой кадр той же выборки как есть, ``Sample`` или
+    ``None``: его берут мозаика, mixup и copy-paste (``yolo_ops.py``). Кадр
+    выбирается по ``rnd`` узла, поэтому при сборке тот же, что в прошлый раз.
+    ``skip`` — операции, которые сейчас пропускают образец как есть: в
+    последние эпохи онлайн-обучения так выключается мозаика.
+    """
+
+    __slots__ = ("neighbour", "skip")
+
+    def __init__(self, neighbour=None, skip=()):
+        self.neighbour = neighbour or (lambda rnd: None)
+        self.skip = frozenset(skip)
+
+
+class Stages:
+    """Цепочка узла, в которой есть свои шаги (``yolo_ops.Step``).
+
+    Подряд идущие шаги albumentations собраны в одну ``PolygonCompose``, свои
+    — сами по себе. Узел из одних шагов библиотеки сюда не попадает и
+    исполняется как до 29.11.2026: тем же объектом и тем же зерном, иначе
+    пересборка старого набора дала бы другие картинки.
+    """
+
+    __slots__ = ("steps", "polygons_ok")
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.polygons_ok = all(getattr(s, "polygons_ok", False) for s in steps)
+
+
 def place(ordinal) -> float:
     """Место образца в очереди: число в [0, 1) с малым расхождением."""
     return (ordinal * PHI) % 1.0
@@ -87,9 +120,9 @@ class Compiled:
     """Готовый к исполнению план: узлы, порядок и провода."""
 
     __slots__ = ("nodes", "edges", "order", "by_id", "out_edges", "in_edges",
-                 "min_visibility", "pipelines")
+                 "min_visibility", "pipelines", "trace")
 
-    def __init__(self, nodes, edges, order, min_visibility):
+    def __init__(self, nodes, edges, order, min_visibility, trace=False):
         self.nodes = nodes
         self.edges = edges
         self.order = order
@@ -100,6 +133,7 @@ class Compiled:
             self.in_edges.setdefault((e["to"], e["in"]), []).append(e)
         self.min_visibility = min_visibility
         self.pipelines = {}
+        self.trace = trace
 
 
 def compile_graph(doc, load_version=None, *, min_visibility=0.15, trace=False):
@@ -115,16 +149,65 @@ def compile_graph(doc, load_version=None, *, min_visibility=0.15, trace=False):
     load_version = load_version or (lambda *_: None)
     nodes, edges = planlib.expand(doc, load_version)
     order = planlib.topo(nodes, edges)
-    compiled = Compiled(nodes, edges, order, min_visibility)
+    compiled = Compiled(nodes, edges, order, min_visibility, trace)
+
+    def library(run):
+        return albu.compose(run, with_boxes=True, min_visibility=min_visibility,
+                            trace=trace)
 
     for node in nodes:
         ops = _ops_of(node)
         if not ops:
             continue
-        compiled.pipelines[node["id"]] = albu.compose(
-            ops, with_boxes=True, min_visibility=min_visibility, trace=trace,
-        )
+        if not any(yolo_ops.owns(o["op"]) for o in ops):
+            compiled.pipelines[node["id"]] = library(ops)
+            continue
+        steps, run = [], []
+        for o in ops:
+            if not yolo_ops.owns(o["op"]):
+                run.append(o)
+                continue
+            if run:
+                steps.append(library(run))
+                run = []
+            steps.append(yolo_ops.Step(o["op"], o.get("args"), o.get("chance", 1.0)))
+        if run:
+            steps.append(library(run))
+        compiled.pipelines[node["id"]] = Stages(steps)
     return compiled
+
+
+def online_problems(doc, load_version=None, *, polygons):
+    """Почему граф нельзя применять онлайн, на каждом кадре каждой эпохи.
+
+    Пусто — можно. Правила: ровно один «Источник» (в загрузчике обучения кадр
+    один, и вливать его некуда, кроме как в него); все узлы собираются; при
+    контурах — каждый узел переносит их точно; при рамках — нет copy-paste,
+    ему нечем вырезать.
+    """
+    try:
+        nodes, edges = planlib.expand(doc, load_version or (lambda *_: None))
+    except schema.GraphError as exc:
+        return [str(exc)]
+    out = []
+    sources = sum(1 for n in nodes if n.get("type") == "source")
+    if sources != 1:
+        out.append("Онлайн подходит только граф с одним «Источником», "
+                   f"а у этого их {sources}.")
+    try:
+        compiled = compile_graph({"nodes": nodes, "edges": edges})
+    except (ValueError, schema.GraphError) as exc:
+        return out + [str(exc)]
+    for node in nodes:
+        pipeline = compiled.pipelines.get(node["id"])
+        if pipeline is None:
+            continue
+        if polygons and not getattr(pipeline, "polygons_ok", False):
+            out.append(f"Узел {node_label(node)} не умеет точно переносить контуры.")
+        if not polygons and any(o["op"] == "YoloCopyPaste" for o in _ops_of(node)):
+            out.append(f"Узел {node_label(node)} вырезает объекты по контуру, "
+                       "а в наборе рамки.")
+    return out
 
 
 def node_label(node):
@@ -162,13 +245,15 @@ def _ops_of(node):
 # --------------------------------------------------------------------------- #
 # Применение аугментации к одному образцу
 # --------------------------------------------------------------------------- #
-def apply(compiled, node, sample, seed):
+def apply(compiled, node, sample, seed, ctx=None):
     """Прогнать образец через узел. ``None`` — от разметки ничего не осталось.
 
     Контуры едут вершинами: каждый геометрический шаг переносит их своей
     матрицей и подрезает краем кадра, цветовой их не трогает — см. шапку
     ``shapes.py``. Объект, от которого после узла осталось меньше
     ``min_visibility`` набора, выпадает.
+
+    ``ctx`` — соседи и выключенные операции для своих узлов (``Context``).
     """
     pipeline = compiled.pipelines.get(node["id"])
     if pipeline is None:
@@ -177,6 +262,8 @@ def apply(compiled, node, sample, seed):
         raise ValueError(
             f"Узел {node_label(node)} не умеет точно переносить контуры."
         )
+    if isinstance(pipeline, Stages):
+        return _apply_stages(compiled, node, pipeline, sample, seed, ctx)
 
     albu.seed_compose(pipeline, seed)
 
@@ -206,11 +293,53 @@ def apply(compiled, node, sample, seed):
     )
 
 
+def _apply_stages(compiled, node, pipeline, sample, seed, ctx):
+    """Узел со своими шагами: шаг за шагом, объекты-контуры — насквозь.
+
+    Зерно первого шага — зерно узла, следующих — производное от него и номера
+    шага: так шаги не крутят одну и ту же случайность. Порог видимости
+    проверяется один раз, в конце, по произведению долей всех шагов — как у
+    цепочки albumentations.
+    """
+    frame = yolo_ops.frame_of(sample)
+    fired = [] if compiled.trace else None
+    for k, step in enumerate(pipeline.steps):
+        sub = seed if k == 0 else rng.node_seed(seed, "stage", k)
+        if isinstance(step, yolo_ops.Step):
+            frame, did = step(frame, sub, ctx, compiled.min_visibility)
+            if fired is not None and did:
+                fired.append(step.op)
+            continue
+        albu.seed_compose(step, sub)
+        payload = {
+            "image": frame.image,
+            "bboxes": [b[1:] for b in frame.boxes],
+            "class_labels": [b[0] for b in frame.boxes],
+        }
+        if frame.shapes:
+            payload["polygons"] = frame.shapes
+        done = step(**payload)
+        frame = yolo_ops.Frame(
+            done["image"],
+            [(int(c), *tuple(b)) for c, b in zip(done.get("class_labels", []),
+                                                 done.get("bboxes", []))],
+            done.get("polygons") or [],
+        )
+        applied = done.get("applied_transforms")
+        if fired is not None and applied:
+            fired.extend(name for name, _ in applied)
+    polys = shapes.finish(frame.shapes, compiled.min_visibility)
+    return sample.copy_with(
+        frame.image, frame.boxes, polys, op=(node.get("params") or {}).get("op"),
+        step={"node": node["id"], "fired": fired},
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Обход плана одним кадром
 # --------------------------------------------------------------------------- #
 def run_frame(compiled, sample, set_seed, image_id, *, source=None, on_drop=None,
-              peek=None, feed=None):
+              peek=None, feed=None, ctx=None):
     """Все образцы, которые даст этот кадр. Возвращает [(узел-выход, образец)].
 
     ``on_drop(node_id, reason)`` зовётся, когда образец потерял всю разметку и
@@ -231,6 +360,9 @@ def run_frame(compiled, sample, set_seed, image_id, *, source=None, on_drop=None
     источников, и в прогоне «один кадр — один источник» они ни разу не
     оказались бы заполнены вместе. С ``feed`` доводы ``sample`` и ``source``
     не читаются; ``image_id`` тогда — номер такта.
+
+    ``ctx`` — соседние кадры и выключенные операции для своих узлов, см.
+    ``Context``. Без него мозаика сшивает сам кадр, mixup не срабатывает.
     """
     frame = rng.frame_seed(set_seed, image_id)
     at_port = {} if peek is None else peek   # (node_id, port) -> [Sample]
@@ -341,7 +473,7 @@ def run_frame(compiled, sample, set_seed, image_id, *, source=None, on_drop=None
         made = []
         for item in arriving:
             seed = rng.node_seed(frame, node_id, item.sid)
-            got = apply(compiled, node, item, seed)
+            got = apply(compiled, node, item, seed, ctx)
             # Пустой образец — потеря только если на входе разметка была:
             # кадр-фон пуст по замыслу и идёт дальше как есть.
             if got is None or (got.empty and not item.empty):
