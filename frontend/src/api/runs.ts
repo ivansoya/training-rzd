@@ -37,7 +37,7 @@ export interface ParamSpec {
   step?: number;
   default?: number | string | boolean | null;
   choices?: string[];
-  group: "main" | "stop" | "optim" | "reg" | "misc" | "aug";
+  group: "main" | "stop" | "optim" | "reg" | "misc" | "aug" | "gpu" | "data";
 }
 
 export type ParamValue = number | string | boolean;

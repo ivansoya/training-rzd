@@ -85,6 +85,8 @@ export interface Preview {
   background: number;
   no_size: number;
   wrong_kind: number;
+  /** Рамок и контуров у выбранных классов — для карточек «Вид разметки». У сервера до 29.11.2026 нет. */
+  kinds?: { bbox: number; polygon: number };
   /** Отсеяно фильтром по тагам на шаге отбора. */
   no_tag: number;
   /** Числа по строкам сборки и общий итог в образцах. */
@@ -178,6 +180,20 @@ export interface Built {
   split: { train: number; val: number } | null;
   feeds: BuiltFeed[];
 }
+
+/** Размеры объектов собранного набора — для порога мелких объектов в окне запуска обучения.
+ *  `hist` — меньшие стороны объектов в долях длинной стороны кадра на log2-шкале:
+ *  ступень k — доли от 2^(k/steps − octaves) до следующей (dataprep_svc/samples.py). */
+export interface SetSizes {
+  octaves: number;
+  steps: number;
+  /** Размеры образцов, самые частые первыми. */
+  frames: { w: number; h: number; frames: number }[];
+  classes: { export_id: number; name: string; color: string; hist: number[] }[];
+}
+
+export const setSizes = (code: string, id: string) =>
+  get<SetSizes>(`projects/${code}/trainsets/${id}/sizes`);
 
 export const preview = (code: string, spec: Partial<SetSpec>) =>
   post<Preview>(`projects/${code}/trainsets/preview`, spec);

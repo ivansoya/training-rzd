@@ -72,15 +72,18 @@ try {
   // 1. Набор с копиями графа: по умолчанию YOLO, подсказка о копиях, ручки YOLO видны.
   await page.goto(base + "/run-online-check");
   const dialog = page.getByRole("dialog");
-  const modes = dialog.getByRole("group", { name: "Аугментации на лету" });
-  await expect(modes.getByRole("button", { name: "Встроенные YOLO" })).toHaveAttribute("aria-pressed", "true");
+  const modes = dialog.getByRole("radiogroup", { name: "Аугментации на лету" });
+  await expect(modes.getByRole("radio", { name: /Встроенные YOLO/ })).toBeChecked();
   await expect(dialog.getByText("В наборе уже лежат копии из графа «Искра · ×2» v1")).toBeVisible();
+  // Ручки YOLO свёрнуты в строку «рекомендуемые» и раскрываются по щелчку
+  await expect(dialog.getByText("Мозаика, p")).toHaveCount(0);
+  await dialog.getByRole("button", { name: /Ручки YOLO/ }).click();
   await expect(dialog.getByText("Мозаика, p")).toBeVisible();
   await settle();
   await page.screenshot({ path: fileURLToPath(new URL("1-yolo.png", out)) });
 
   // 2. Онлайн: ручек YOLO нет, граф не выбран — запуск недоступен; граф с двумя источниками не предлагается.
-  await modes.getByRole("button", { name: "Онлайн-граф" }).click();
+  await modes.getByRole("radio", { name: /Онлайн-граф/ }).check();
   await expect(dialog.getByText("Мозаика, p")).toHaveCount(0);
   const run = dialog.getByRole("button", { name: "Запустить" });
   await expect(run).toBeDisabled();
@@ -103,8 +106,8 @@ try {
   // 3. Повтор прежнего обучения на наборе с графом («graph») — это «Без аугментаций», без ручек и графа.
   const seed = encodeURIComponent(JSON.stringify({ setId: "set-copies", params: { augment_mode: "graph", mosaic: 1 } }));
   await page.goto(`${base}/run-online-check?seed=${seed}`);
-  const again = page.getByRole("dialog").getByRole("group", { name: "Аугментации на лету" });
-  await expect(again.getByRole("button", { name: "Без аугментаций" })).toHaveAttribute("aria-pressed", "true");
+  const again = page.getByRole("dialog").getByRole("radiogroup", { name: "Аугментации на лету" });
+  await expect(again.getByRole("radio", { name: /Без аугментаций/ })).toBeChecked();
   await page.getByRole("dialog").getByRole("button", { name: "Запустить" }).click();
   await expect.poll(() => posted.length).toBe(2);
   if (posted[1].params.augment_mode !== "off" || "mosaic" in posted[1].params || "aug_graph" in posted[1].params) {
@@ -114,12 +117,12 @@ try {
   // 4. Узкий экран: окно в пределах ширины, переключатель не вылезает.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + "/run-online-check");
-  await page.getByRole("dialog").getByRole("group", { name: "Аугментации на лету" })
-    .getByRole("button", { name: "Онлайн-граф" }).click();
+  await page.getByRole("dialog").getByRole("radiogroup", { name: "Аугментации на лету" })
+    .getByRole("radio", { name: /Онлайн-граф/ }).check();
   await settle();
   const box = await page.getByRole("dialog").boundingBox();
   if (box.x < 0 || box.x + box.width > 390) throw new Error("Окно шире экрана: " + JSON.stringify(box));
-  const seg = await page.getByRole("group", { name: "Аугментации на лету" }).boundingBox();
+  const seg = await page.getByRole("radiogroup", { name: "Аугментации на лету" }).boundingBox();
   if (seg.x + seg.width > box.x + box.width + 1) throw new Error("Переключатель вылез за окно: " + JSON.stringify(seg));
   await page.screenshot({ path: fileURLToPath(new URL("3-mobile.png", out)) });
 

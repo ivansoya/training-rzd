@@ -3,7 +3,7 @@
 // и проверка будет мерить запоминание.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { backgroundWords, getProject } from "../../../auth/api";
 import type { LabelClass, ProjectDetail } from "../../../auth/api";
@@ -14,9 +14,10 @@ import type { Tag } from "../../../api/tags";
 import * as setsApi from "../../../api/trainsets";
 import type { AnnKind, DatasetPart, FeedRow, Preview, SplitMode } from "../../../api/trainsets";
 import {
-  Button, Card, Check, Field, Icon, Input, Legend, LinkButton, Notice, PageHeader, Pill, Progress, Radio, Range, Seg, Select,
+  Button, Card, Check, Field, Icon, Input, Legend, LinkButton, Notice, PageHeader, Pill, Progress, Radio, Range, Select,
   StackBar, Swatch, Table, cx,
 } from "../../../ui";
+import type { IconName } from "../../../ui";
 import { count, ru } from "../../ru";
 import Sep, { withSep } from "../../Sep";
 import { FeedRows } from "./FeedRows";
@@ -25,10 +26,10 @@ import { SPLIT_MODE, TRAIN, VAL, bytes, seedFromSet, similarName } from "./sets"
 const STEPS = ["Данные", "Деление", "Аугментации", "Имя и сборка"];
 
 const MODES: { key: SplitMode; title: string; hint: string }[] = [
-  { key: "manual", title: "Как размечено", hint: "Половину задаёт сам кадр. Кадры без половины уйдут в train." },
-  { key: "random", title: "Случайно", hint: "Жребий по кадрам. Быстро, но редкий класс может целиком уехать в одну половину." },
-  { key: "balanced", title: "С учётом классов", hint: "Каждый класс делится в заданной доле. Выбор по умолчанию." },
+  { key: "balanced", title: "С учётом классов", hint: "Каждый класс делится в заданной доле — редкий класс не уедет целиком в одну половину." },
   { key: "smart", title: "Умное", hint: "Похожие кадры (соседние в ролике) не разъезжаются по половинам. Нужны признаки кадров." },
+  { key: "random", title: "Случайно", hint: "Жребий по кадрам. Быстро, но редкий класс может целиком уехать в одну половину." },
+  { key: "manual", title: "Как размечено", hint: "Половину задаёт сам кадр. Кадры без половины уйдут в train." },
 ];
 
 const START_FEEDS: FeedRow[] = [
@@ -198,8 +199,35 @@ export default function SetWizard() {
 
   const dsById = new Map((detail?.datasets ?? []).map((d) => [d.id, d]));
   const pickedCls = classes.filter((c) => picked.includes(c.id));
+  const kinds = preview?.kinds;
+  const kindTitle = kind === "polygon" ? "Контуры · сегментация" : "Рамки · детекция";
+  const graphName = (v: string | null) => (v ? graphs.find((g) => g.version_id === v)?.name ?? null : null);
+  const partLine = (part: "train" | "val") => {
+    const mine = feeds.filter((r) => r.part === part);
+    if (!mine.length) return "ничего";
+    const named = [...new Set(mine.map((r) => graphName(r.graph_version_id)).filter(Boolean))] as string[];
+    const tagged = mine.some((r) => r.bindings.some((b) => b.feed === "tags"));
+    return withSep([named.length ? named.join(", ") : "как есть", tagged ? "+ кадры по тагам" : "",
+      mine.length > 1 ? count(mine.length, "строка", "строки", "строк") : ""]);
+  };
+  const valGraph = feeds.some((r) => r.part === "val" && r.graph_version_id);
+  // «Главное о наборе» в итоге: ключевые решения всех шагов, щелчок — к шагу
+  const essentials: { step: number; icon: IconName; label: string; value: ReactNode; warn?: boolean }[] = [
+    { step: 0, icon: kind === "polygon" ? "poly" : "bbox", label: "Вид разметки", value: kindTitle },
+    { step: 0, icon: "database", label: "Данные", value: withSep([count(datasets.length, "датасет", "датасета", "датасетов"), `${picked.length} из ${classes.length} классов`]) },
+    { step: 1, icon: "split", label: "Деление", value: <>{SPLIT_MODE[mode]}{mode !== "manual" && <><Sep />val {Math.round(ratio * 100)} %</>}</> },
+    { step: 2, icon: "workflow", label: "train", value: partLine("train"), warn: tagless },
+    { step: 2, icon: "workflow", label: "val", value: partLine("val"), warn: valGraph },
+  ];
+  const keyBlock = (title: string, hint: ReactNode, body: ReactNode) => (
+    <section className="key-sec">
+      <header><div><h4>{title}</h4><p>{hint}</p></div></header>
+      {body}
+    </section>
+  );
+
   const stepNote = [
-    datasets.length ? withSep([count(datasets.length, "датасет", "датасета", "датасетов"), count(picked.length, "класс", "класса", "классов")]) : "",
+    datasets.length ? withSep([kind === "polygon" ? "контуры" : "рамки", count(datasets.length, "датасет", "датасета", "датасетов"), count(picked.length, "класс", "класса", "классов")]) : "",
     `${SPLIT_MODE[mode]}${mode !== "manual" ? `, ${Math.round(ratio * 100)} %` : ""}`,
     (() => { const n = new Set(feeds.map((f) => f.graph_version_id).filter(Boolean)).size; return n ? count(n, "граф", "графа", "графов") : "без графов"; })(),
     "",
@@ -231,6 +259,18 @@ export default function SetWizard() {
       <div className="tw-grid">
         <div className="tw-main">
           {step === 0 && (<>
+            {keyBlock("Вид разметки", "Решает задачу модели: контуры — сегментация, рамки — детекция. Сменить потом — только новым набором.", (
+              <div className="key-cards two" role="radiogroup" aria-label="Вид разметки">
+                <Radio name="kind" checked={kind === "polygon"} onChange={() => setKind("polygon")}
+                  title={<><Icon name="poly" size={15} />Контуры · сегментация</>}
+                  hint={kinds ? <>В набор идут <b>{ru(kinds.polygon)}</b> контуров.{kinds.bbox ? <> {ru(kinds.bbox)} рамок не войдут.</> : null}</>
+                    : "В набор идут только контуры, рамки не войдут."} />
+                <Radio name="kind" checked={kind === "bbox"} onChange={() => setKind("bbox")}
+                  title={<><Icon name="bbox" size={15} />Рамки · детекция</>}
+                  hint={kinds ? <>Все <b>{ru(kinds.polygon + kinds.bbox)}</b> объектов: контуры пойдут описанным прямоугольником.</>
+                    : "Контуры пойдут описанным прямоугольником."} />
+              </div>
+            ))}
             <Card title="Датасеты" desc="кадры из открытых тасок в набор не идут" flush className="tw-ds">
               {detail && detail.datasets.length === 0 && <p className="tw-note">В проекте нет ни одного датасета — собирать не из чего.</p>}
               {detail?.datasets.map((d) => {
@@ -276,22 +316,15 @@ export default function SetWizard() {
                 </div>
               )}
             </Card>
-            <Card>
-              <div className="row" style={{ gap: 14 }}>
-                <span className="t-sm t-muted tw-lbl">Вид разметки</span>
-                <Seg label="Вид разметки" value={kind} onChange={setKind} options={[
-                  { value: "bbox", label: "Рамки" }, { value: "polygon", label: "Сегментация" },
-                ]} />
-                <span className="t-xs t-faint">{kind === "bbox" ? "контуры в рамочный набор идут описанным прямоугольником" : "в набор идут только контуры"}</span>
-              </div>
-            </Card>
           </>)}
 
           {step === 1 && (<>
-            <Card title={`Как делить ${preview ? count(preview.images, "кадр", "кадра", "кадров") : "кадры"}`}>
-              <div className="tw-radios">
+            {keyBlock(`Как делить ${preview ? count(preview.images, "кадр", "кадра", "кадров") : "кадры"}`,
+              "val — кадры, на которых меряется качество. Они не должны быть похожи на train, иначе метрика покажет запоминание.", (<>
+              <div className="key-cards two" role="radiogroup" aria-label="Как делить">
                 {MODES.map((m) => (
-                  <Radio key={m.key} name="split" checked={mode === m.key} onChange={() => setMode(m.key)} title={m.title} hint={m.hint}>
+                  <Radio key={m.key} name="split" checked={mode === m.key} onChange={() => setMode(m.key)}
+                    title={<>{m.title}{m.key === "balanced" && <span className="key-rec">советую</span>}</>} hint={m.hint}>
                     {m.key === "smart" && preview?.embeddings && (preview.embeddings.missing > 0 || preview.embeddings.job || preview.embeddings.failure) && (
                       <div className="tw-embed">
                         <Progress value={preview.embeddings.ready} max={Math.max(1, preview.embeddings.total)} label="Признаки кадров" color="var(--st-done)" />
@@ -321,7 +354,7 @@ export default function SetWizard() {
                   </div>
                 </div>
               )}
-            </Card>
+            </>))}
             {preview && preview.classes.length > 0 && (
               <Card title="Что получится по классам" desc="кадров с классом" flush>
                 <Table className="tw-ctbl">
@@ -354,15 +387,12 @@ export default function SetWizard() {
           </>)}
 
           {step === 2 && (<>
-            <FeedRows part="train" rows={feeds} graphs={graphs} tags={tags} preview={preview?.feeds ?? []}
+            <FeedRows code={code} part="train" rows={feeds} graphs={graphs} tags={tags} preview={preview?.feeds ?? []}
               frames={preview?.train ?? null} onChange={setFeeds} />
-            <FeedRows part="val" rows={feeds} graphs={graphs} tags={tags} preview={preview?.feeds ?? []}
+            <FeedRows code={code} part="val" rows={feeds} graphs={graphs} tags={tags} preview={preview?.feeds ?? []}
               frames={preview?.val ?? null} onChange={setFeeds} />
-            {feeds.some((r) => r.part === "val" && r.graph_version_id) ? (
-              <Notice tone="warn">val пойдёт через аугментации: метрика измерит качество на выдуманных кадрах, а не на настоящих. Делайте так, только если точно знаете зачем.</Notice>
-            ) : (
-              <Notice>Если у набора есть граф, встроенные аугментации YOLO при обучении выключаются целиком — чтобы не крутить кадр дважды.</Notice>
-            )}
+            {/* До 29.11.2026 здесь писали, что граф выключает аугментации YOLO целиком (SET-AUG-NOTICE) */}
+            <p className="tw-aside-note"><Icon name="info" size={14} />Это копии на диске — одни и те же на всех эпохах. Аугментации на лету (YOLO или онлайн-граф) выбираются при запуске обучения и идут поверх.</p>
           </>)}
 
           {step === 3 && (<>
@@ -374,7 +404,8 @@ export default function SetWizard() {
             </Card>
             <Card title="Проверьте перед сборкой">
               <dl className="tw-kv">
-                <dt>Данные</dt><dd>{datasets.map((id) => dsById.get(id)?.name).filter(Boolean).join(", ") || "—"}<Sep />{count(picked.length, "класс", "класса", "классов")}<Sep />{kind === "bbox" ? "рамки" : "контуры"}</dd>
+                <dt>Вид</dt><dd><b>{kindTitle}</b></dd>
+                <dt>Данные</dt><dd>{datasets.map((id) => dsById.get(id)?.name).filter(Boolean).join(", ") || "—"}<Sep />{count(picked.length, "класс", "класса", "классов")}</dd>
                 <dt>Деление</dt><dd>{SPLIT_MODE[mode]}{mode !== "manual" ? <>, val {Math.round(ratio * 100)} %<Sep />№ {ru(seed)}</> : null}</dd>
                 {(["train", "val"] as const).map((p) => (
                   <FeedsLine key={p} part={p} rows={feeds} graphs={graphs} preview={preview} />
@@ -385,6 +416,21 @@ export default function SetWizard() {
         </div>
 
         <aside className="ui-card tw-side" aria-label="Итог">
+          <section className="tw-essentials">
+            <h5>Главное о наборе</h5>
+            <ul className="recap">
+              {essentials.map((r) => (
+                <li key={r.label}>
+                  <button type="button" className={cx(r.warn && "warn", step === r.step && "here")}
+                    disabled={r.step > step && !reachable(r.step)} onClick={() => setStep(r.step)} title={`К шагу «${STEPS[r.step]}»`}>
+                    <Icon name={r.warn ? "alert" : r.icon} size={14} />
+                    <span className="recap-l">{r.label}</span>
+                    <span className="recap-v">{r.value}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
           <section>
             <h5>Разделится так{computing && <span className="tw-busy"><Sep />считаю{mode === "smart" ? " умное деление" : ""}{preview?.split_ms ? ` (≈ ${Math.max(1, Math.round(preview.split_ms / 1000))} с)` : "…"}</span>}</h5>
             {preview ? (

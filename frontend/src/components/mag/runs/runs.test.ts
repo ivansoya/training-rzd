@@ -14,6 +14,19 @@ const run = (over: Partial<Run>): Run => ({
   set: { id: "s1", name: "Набор", kind: "bbox", counts: null, graphs: [] }, ...over,
 });
 
+describe("мелкие объекты в параметрах", () => {
+  const data = (params: Record<string, unknown>) =>
+    paramGroups(run({ params }), null).find((g) => g.title === "Данные")!.rows.find(([k]) => k === "Мелкие объекты")?.[1];
+  it("порог, режим и проверка — кусками; ноль — не отбрасывались", () => {
+    expect(data({ min_object: 16, min_object_mode: "paint", min_object_val: true })).toEqual(["меньше 16 px", "закрашены", "и в val"]);
+    expect(data({ min_object: 8, min_object_mode: "drop", min_object_val: false })).toEqual(["меньше 8 px", "разметка убрана", "только в train"]);
+    expect(data({ min_object: 0 })).toBe("не отбрасывались");
+  });
+  it("у обучений до порога строки нет", () => {
+    expect(data({ epochs: 100 })).toBeUndefined();
+  });
+});
+
 describe("история", () => {
   it("фильтр: готовые, прерванные, набор и модель", () => {
     const rs = [run({ id: "a", status: "done" }), run({ id: "b", status: "stopped" }), run({ id: "c", status: "error", base_model: "yolo11s" }),

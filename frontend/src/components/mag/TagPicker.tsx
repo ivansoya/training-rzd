@@ -26,6 +26,9 @@ export default function TagPicker({
   placeholder = "добавить таг",
   create: make = (name) => createTag(code, name),
   emptyText = "В проекте пока нет тагов.",
+  creatable = true,
+  counts = false,
+  need = false,
 }: {
   /** Код проекта — нужен, чтобы завести таг на месте. */
   code: string;
@@ -42,6 +45,12 @@ export default function TagPicker({
   /** Как завести таг. По умолчанию — в справочнике тагов кадров; у классов свой справочник. */
   create?: (name: string) => Promise<Tag> | Tag;
   emptyText?: string;
+  /** Можно ли завести таг на месте. В строке сборки набора нельзя: у нового тага нет кадров. */
+  creatable?: boolean;
+  /** Число кадров тага и на выбранных чипах — когда таги выбирают ради кадров. */
+  counts?: boolean;
+  /** Ничего не выбрано, а без тагов дальше нельзя — кнопка добавления подсвечена. */
+  need?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -103,6 +112,7 @@ export default function TagPicker({
         {picked.map((tag) => (
           <span key={tag.id} className="tagp-chip on">
             {tag.name}
+            {counts && tag.images !== undefined && <span className="tagp-n">{tag.images.toLocaleString("ru-RU")}</span>}
             {!disabled && (
               <button
                 type="button"
@@ -118,7 +128,7 @@ export default function TagPicker({
         {!disabled && (
           <button
             type="button"
-            className="tagp-chip tagp-add"
+            className={`tagp-chip tagp-add${need && !picked.length ? " need" : ""}`}
             onClick={() => {
               setOpen((v) => !v);
               window.setTimeout(() => input.current?.focus(), 0);
@@ -136,7 +146,7 @@ export default function TagPicker({
             ref={input}
             className="tagp-search"
             value={query}
-            placeholder="найти или завести"
+            placeholder={creatable ? "найти или завести" : `найти среди ${all.length}`}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -145,8 +155,12 @@ export default function TagPicker({
                 // «ночь», набранное при уже существующем таге, породило бы
                 // второй такой же — ровно то, ради чего справочник и завели.
                 const hit = all.find((t) => t.name.toLowerCase() === needle);
-                if (hit) toggle(hit.id);
-                else void create();
+                if (hit) {
+                  toggle(hit.id);
+                  // Без заведения поиск только ищет: выбрал — строка готова к следующему
+                  if (!creatable) setQuery("");
+                } else if (creatable) void create();
+                else if (offer[0]) { toggle(offer[0].id); setQuery(""); }
               }
             }}
           />
@@ -163,9 +177,12 @@ export default function TagPicker({
               </button>
             ))}
             {!offer.length && !needle && (
-              <span className="tagp-empty">{emptyText}</span>
+              <span className="tagp-empty">{value.length && all.length ? "Выбраны все таги." : emptyText}</span>
             )}
-            {needle && !exact && (
+            {!offer.length && needle && !creatable && (
+              <span className="tagp-empty">{exact ? "Этот таг уже выбран." : "Такого тага нет."}</span>
+            )}
+            {needle && !exact && creatable && (
               <button
                 type="button"
                 className="tagp-item tagp-new"

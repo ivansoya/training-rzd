@@ -136,6 +136,9 @@ input[type="checkbox"]:where(:not(.ui-ctl)):focus-visible {
 .tagp-chip.on { border-color: var(--rule); color: var(--ink); background: var(--sunk); }
 .tagp-add { cursor: pointer; color: var(--faint); border-style: dashed; }
 .tagp-add:hover { color: var(--ink); border-color: var(--control-edge); }
+/* Без тага дальше нельзя (строка сборки «кадры с тагами») — кнопка добавления заметна */
+.tagp-add.need { color: color-mix(in srgb, var(--st-skip) 85%, var(--fg)); border-color: color-mix(in srgb, var(--st-skip) 70%, var(--hair)); }
+.tagp-n { font: 400 10.5px/1 var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
 .tagp-x {
   background: none; border: 0; padding: 0; margin-right: -2px;
   color: var(--faint); font-size: 14px; line-height: 1; cursor: pointer;

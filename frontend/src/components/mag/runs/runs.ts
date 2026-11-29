@@ -180,6 +180,14 @@ export function paramText(key: string, value: unknown): string {
 /** Значение — строкой или кусками через черту. */
 export type ParamRow = [string, string | string[]];
 
+/** «меньше 16 px | закрашены | и в val» — порог мелких объектов прогона. */
+export function minObjectText(p: Record<string, unknown>): string | string[] {
+  const px = Number(p.min_object ?? 0);
+  if (!px) return "не отбрасывались";
+  return [`меньше ${px} px`, p.min_object_mode === "drop" ? "разметка убрана" : "закрашены",
+    p.min_object_val === false ? "только в train" : "и в val"];
+}
+
 /** Параметры прогона группами карточки «Параметры»: модель, обучение, данные, аугментации, железо. */
 export function paramGroups(run: Run, classes: number | null):
   { title: string; icon: "cpu" | "activity" | "layers" | "sliders" | "server"; rows: ParamRow[] }[] {
@@ -205,6 +213,8 @@ export function paramGroups(run: Run, classes: number | null):
       ["Онлайн-граф", run.aug_graph ? `${run.aug_graph.name} v${run.aug_graph.version}` : "удалён"] as ParamRow,
       ...(has("graph_close_mosaic") ? [[PARAM_LABEL.graph_close_mosaic, paramText("graph_close_mosaic", p.graph_close_mosaic)] as ParamRow] : []),
     ] : []),
+    // Порога нет у обучений до 29.11.2026 — строки у них нет, «не отбрасывались» было бы догадкой
+    ...(has("min_object") ? [["Мелкие объекты", minObjectText(p)] as ParamRow] : []),
   ] : [["Набор", "удалён"]];
   const aug: ParamRow[] = p.augment_mode === "yolo"
     ? AUG_KEYS.filter(has).map((k) => [PARAM_LABEL[k] ?? k, paramText(k, p[k])]) : [];
