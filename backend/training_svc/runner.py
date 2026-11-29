@@ -33,8 +33,11 @@ from training_svc import metrics as metrics_lib, trainer  # noqa: E402
 HOT_EVERY = 0.8
 
 
-def _final_metrics(model, data_yaml, device, overrides, out_dir):
+def _final_metrics(model, data_yaml, device, overrides, out_dir, validator=None):
     """Итоговая проверка лучших весов — и всё, что с неё можно снять.
+
+    ``validator`` — класс проверки с порогом мелких объектов
+    (``progress.validator_for``): числа те же, что у проверки по эпохам.
 
     Отдельным проходом, а не по ходу обучения: матрица ошибок считается лишь
     при `plots=True`, и платить за неё каждой эпохой незачем — нужна она один
@@ -54,6 +57,7 @@ def _final_metrics(model, data_yaml, device, overrides, out_dir):
         model.add_callback("on_val_end", keep)
         with trainer.confusion_enabled():
             model.val(
+                validator=validator,
                 data=data_yaml,
                 device=device,
                 imgsz=overrides.get("imgsz", 640),
@@ -170,6 +174,8 @@ def main():
 
         progress_lib.ONLINE = (online_aug.load_config(db, run)
                                if aug_mode == "online" else None) or False
+        # Порог мелких объектов — тренеру и итоговой проверке этого процесса
+        progress_lib.MIN_OBJECT = trainer.min_object_of(params) or False
         overrides["workers"] = min(8, cores) if is_cpu else min(4, cores)
         overrides.update(trainer.train_overrides(params))
         overrides.update(
@@ -221,7 +227,8 @@ def main():
             # Проверка идёт одним процессом на первой карте брони — с батчем одной карты.
             device = "cuda:0"
             overrides["batch"] = card_batch
-        got = _final_metrics(model, data_yaml, device, overrides, out_dir)
+        got = _final_metrics(model, data_yaml, device, overrides, out_dir,
+                             progress_lib.validator_for(run.task))
         if got.get("error"):
             run.per_class = {"rows": [], "totals": None, "error": got["error"]}
         else:

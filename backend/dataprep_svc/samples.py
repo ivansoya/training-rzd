@@ -22,7 +22,9 @@
 """
 import io
 import json
+import math
 import os
+from collections import Counter
 
 from common import config
 
@@ -136,6 +138,79 @@ def classes_in(text):
     return sorted(found)
 
 
+def sides_of(text, width, height):
+    """Меньшая сторона каждого объекта разметки — в долях длинной стороны кадра.
+
+    Возвращает пары (класс, доля). Доля не зависит от размера входа: при
+    входе ``imgsz`` объект займёт ``доля × imgsz`` пикселей — ровно столько
+    меряет порог мелких объектов в загрузчике обучения
+    (``training_svc/min_objects.py``). У контура берётся охват точек, как у
+    рамки объекта в разметке YOLO.
+    """
+    long = max(width, height)
+    out = []
+    if not long:
+        return out
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            cls = int(float(parts[0]))
+            nums = [float(v) for v in parts[1:]]
+        except ValueError:
+            continue
+        if len(nums) == 4:
+            w, h = nums[2] * width, nums[3] * height
+        elif len(nums) >= 6 and len(nums) % 2 == 0:
+            xs, ys = nums[0::2], nums[1::2]
+            w, h = (max(xs) - min(xs)) * width, (max(ys) - min(ys)) * height
+        else:
+            continue
+        out.append((cls, min(w, h) / long))
+    return out
+
+
+# Гистограмма долей на логарифмической шкале: от 1/8192 длинной стороны до
+# целой, 16 ступеней на удвоение — шаг 4,4 %. Окно запуска считает по ней
+# «уйдёт столько-то» при любом входе и пороге, не спрашивая сервер заново.
+SIZE_OCTAVES = 13
+SIZE_STEPS = 16
+
+
+def size_bin(share):
+    if share <= 0:
+        return 0
+    k = int(math.floor((math.log2(share) + SIZE_OCTAVES) * SIZE_STEPS))
+    return min(max(k, 0), SIZE_OCTAVES * SIZE_STEPS - 1)
+
+
+def object_sizes(rows, read):
+    """Размеры объектов набора: размеры кадров и гистограмма по классам.
+
+    ``read(row)`` → (ширина, высота, текст разметки) или None, если образец
+    не читается. Считаются обе половины и копии графа: порог действует на всё,
+    что видит модель.
+    """
+    frames = Counter()
+    hist = {}
+    bins = SIZE_OCTAVES * SIZE_STEPS
+    for row in rows:
+        got = read(row)
+        if not got:
+            continue
+        width, height, text = got
+        frames[(width, height)] += 1
+        for cls, share in sides_of(text, width, height):
+            hist.setdefault(cls, [0] * bins)[size_bin(share)] += 1
+    return {
+        "octaves": SIZE_OCTAVES,
+        "steps": SIZE_STEPS,
+        "frames": [{"w": w, "h": h, "frames": n} for (w, h), n in frames.most_common()],
+        "classes": {str(c): counts for c, counts in sorted(hist.items())},
+    }
+
+
 def label_path(root, row):
     stem = os.path.splitext(os.path.basename(row.get("file") or ""))[0]
     return os.path.join(root, "labels", row.get("split") or "train", f"{stem}.txt")
@@ -196,6 +271,38 @@ def index(project_id, set_id):
         except OSError:
             pass
     return root, rows
+
+
+SIZES_NAME = "object-sizes.json"
+
+
+def sizes(project_id, set_id):
+    """``object_sizes`` набора. Первый раз читает заголовки картинок и всю
+    разметку — секунды на тысячах образцов, — поэтому ответ ложится рядом с
+    манифестом и живёт, пока набор не пересобран (как указатель классов)."""
+    root, rows = index(project_id, set_id)
+    manifest = config.trainset_manifest(project_id, set_id)
+    cache = os.path.join(root, SIZES_NAME)
+    try:
+        if os.path.getmtime(cache) >= os.path.getmtime(manifest):
+            with open(cache, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+    except (OSError, ValueError):
+        pass
+
+    def read(row):
+        width, height = size_of(root, row)
+        return (width, height, read_label(root, row)) if width and height else None
+
+    got = object_sizes(rows, read)
+    try:
+        tmp = cache + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(got, fh)
+        os.replace(tmp, cache)
+    except OSError:
+        pass
+    return got
 
 
 def size_of(root, row):

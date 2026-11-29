@@ -12,14 +12,14 @@ import time
 
 from sqlalchemy import update
 from ultralytics.data.dataset import YOLODataset
-from ultralytics.models.yolo.detect import DetectionTrainer
-from ultralytics.models.yolo.segment import SegmentationTrainer
+from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
+from ultralytics.models.yolo.segment import SegmentationTrainer, SegmentationValidator
 from ultralytics.utils import RANK
 
 from common import gpu, live
 from common.db import SessionLocal
 from common.models import TrainEpoch, TrainRun, utcnow
-from training_svc import metrics as metrics_lib, online_aug, trainer as trainer_lib
+from training_svc import metrics as metrics_lib, min_objects, online_aug, trainer as trainer_lib
 
 HOT_EVERY = 0.8
 
@@ -28,20 +28,31 @@ CURRENT = None
 # Онлайн-граф этого процесса (online_aug.load_config). None — бегун не
 # сказал (процесс карты): граф читается по MAG_RUN_ID; False — графа нет.
 ONLINE = None
+# Порог мелких объектов этого процесса (trainer.min_object_of) — так же:
+# None — читать по MAG_RUN_ID, False — порога нет.
+MIN_OBJECT = None
 
 
-class GraphYOLODataset(YOLODataset):
-    """Обучающая половина, которую кадр за кадром искажает онлайн-граф.
+class MagYOLODataset(YOLODataset):
+    """Датасет обучения со своими правками кадра: порог мелких объектов и
+    онлайн-граф (обучающая половина, кадр за кадром).
 
-    Прямой наследник без своих полей: ``online_aug.attach`` подменяет класс
-    датасета, который построил ultralytics, а Python разрешает это только
-    такому. Класс — на уровне модуля: так его найдёт и процесс загрузчика.
+    Прямой наследник без своих полей: ``online_aug.attach`` и
+    ``min_objects.attach`` подменяют класс датасета, который построил
+    ultralytics, а Python разрешает это только такому. Класс — на уровне
+    модуля: так его найдёт и процесс загрузчика.
+
+    Порог — до графа: он меряет объекты кадра, каким его отдал набор, и
+    числа совпадают с окном запуска.
     """
 
     graph = None
     graph_skip = frozenset()
+    min_object = None
 
     def update_labels_info(self, label):
+        if self.min_object:
+            label = min_objects.apply(label, self.min_object)
         if self.graph:
             label = online_aug.through_graph(self, label)
         return super().update_labels_info(label)
@@ -231,6 +242,16 @@ def _note_failure(exc):
         db.close()
 
 
+def _with_min_object(dataset, mode):
+    """Порог мелких объектов — на обучающую половину и, если так решили, на
+    проверку: тогда метрика считается по тем же правилам, а не штрафует за
+    объекты, которых модель не учила."""
+    cfg = min_objects.config_from_env() if MIN_OBJECT is None else MIN_OBJECT
+    if cfg and (mode == "train" or cfg.get("val")):
+        min_objects.attach(dataset, MagYOLODataset, cfg)
+    return dataset
+
+
 class _Mag:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -238,12 +259,12 @@ class _Mag:
 
     def build_dataset(self, img_path, mode="train", batch=None):
         dataset = super().build_dataset(img_path, mode, batch)
-        if mode != "train":
-            return dataset
-        config = online_aug.config_from_env() if ONLINE is None else ONLINE
-        if config:
-            online_aug.attach(dataset, GraphYOLODataset, config)
-        return dataset
+        if mode == "train":
+            config = online_aug.config_from_env() if ONLINE is None else ONLINE
+            if config:
+                online_aug.attach(dataset, MagYOLODataset, config)
+        # Проверка по ходу обучения строит свой датасет здесь же, с mode="val"
+        return _with_min_object(dataset, mode)
 
     def train(self):
         try:
@@ -263,3 +284,23 @@ class MagSegmentationTrainer(_Mag, SegmentationTrainer):
 
 def trainer_for(task):
     return MagSegmentationTrainer if task == "segment" else MagDetectionTrainer
+
+
+class _MagVal:
+    """Итоговая проверка бегуна (``model.val``) строит датасет сама, мимо
+    тренера: без этого её метрики разошлись бы с проверкой по эпохам."""
+
+    def build_dataset(self, img_path, mode="val", batch=None):
+        return _with_min_object(super().build_dataset(img_path, mode, batch), mode)
+
+
+class MagDetectionValidator(_MagVal, DetectionValidator):
+    pass
+
+
+class MagSegmentationValidator(_MagVal, SegmentationValidator):
+    pass
+
+
+def validator_for(task):
+    return MagSegmentationValidator if task == "segment" else MagDetectionValidator

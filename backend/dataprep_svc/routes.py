@@ -1060,6 +1060,24 @@ def list_sets(code):
         db.close()
 
 
+def _kinds(picked):
+    """Сколько у выбранных классов рамок и контуров — для карточек «Вид
+    разметки»: под каждой видно, что войдёт в набор и что нет.
+
+    В отбор попадает только разметка подходящего рода; другая лишь считается
+    (``wrong_kind``). При сегментации это рамки, при рамках не подходящего нет:
+    контур идёт описанным прямоугольником."""
+    out = {"bbox": 0, "polygon": 0}
+    for anns in picked.anns.values():
+        for ann in anns:
+            kind = ann.ann_type or "bbox"
+            if kind in out:
+                out[kind] += 1
+    if picked.ann_type == "polygon":
+        out["bbox"] += picked.wrong_kind
+    return out
+
+
 @bp.post("/api/projects/<code>/trainsets/preview")
 def preview_set(code):
     """Что получится при текущем выборе. Считается на каждое изменение."""
@@ -1186,6 +1204,7 @@ def preview_set(code):
             "background_parts": picked.background_parts,
             "no_size": picked.no_size,
             "wrong_kind": picked.wrong_kind,
+            "kinds": _kinds(picked),
             "classes": [
                 {
                     "export_id": i,
@@ -1460,6 +1479,37 @@ def set_samples(code, set_id):
             "matched": matched,
             "samples": out,
             "role": role_in(db, user, project),
+        })
+    finally:
+        db.close()
+
+
+@bp.get("/api/projects/<code>/trainsets/<set_id>/sizes")
+def set_sizes(code, set_id):
+    """Размеры объектов собранного набора — для порога мелких объектов в окне
+    запуска обучения: гистограмма меньших сторон в долях длинной стороны по
+    классам и размеры кадров. Окно само пересчитывает её на вход и порог."""
+    db, project, user, err = _resolve(code)
+    if err:
+        return err
+    try:
+        tset = db.get(TrainSet, _uuid(set_id))
+        if tset is None or tset.project_id != project.id:
+            return jsonify({"error": "Набор не найден."}), 404
+        if tset.status != "ready":
+            return jsonify({"error": "Набор ещё не собран — мерить нечего.", "status": tset.status}), 409
+        classes, _ = _palette(db, project, tset)
+        got = samples_lib.sizes(tset.project_id, tset.id)
+        hist = got["classes"]
+        return jsonify({
+            "octaves": got["octaves"],
+            "steps": got["steps"],
+            "frames": got["frames"],
+            "classes": [
+                {"export_id": c["export_id"], "name": c["name"], "color": c["color"],
+                 "hist": hist.get(str(c["export_id"])) or []}
+                for c in classes
+            ],
         })
     finally:
         db.close()

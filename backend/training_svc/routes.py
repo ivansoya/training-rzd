@@ -614,6 +614,9 @@ def start_run(code):
         else:
             spec = model["scratch"]
         params["pretrained"] = bool(pretrained)
+        # Порог мелких объектов: не задан — умолчание (16 px, закраска, и в
+        # проверке), ноль — выключен (решение 29.11.2026).
+        params = trainer.min_object_params(params)
 
         name = (data.get("name") or f"{tset.name} — {model_id}").strip()
         run = TrainRun(

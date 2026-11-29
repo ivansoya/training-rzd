@@ -65,7 +65,7 @@ def dataset(tmp_path):
     from ultralytics.cfg import get_cfg
     from ultralytics.data.build import build_yolo_dataset
 
-    from training_svc.progress import GraphYOLODataset
+    from training_svc.progress import MagYOLODataset
 
     images, labels = tmp_path / "images" / "train", tmp_path / "labels" / "train"
     images.mkdir(parents=True)
@@ -91,7 +91,7 @@ def dataset(tmp_path):
     def attach(doc):
         # Порог видимости 0: объект, срезанный краем до клочка, остаётся в
         # разметке — иначе его пиксели без контура выглядели бы ошибкой сверки.
-        return online_aug.attach(ds, GraphYOLODataset, {"doc": doc, "min_visibility": 0.0})
+        return online_aug.attach(ds, MagYOLODataset, {"doc": doc, "min_visibility": 0.0})
 
     ds.attach, ds.cfg = attach, cfg
     return ds

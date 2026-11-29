@@ -226,8 +226,14 @@ def neighbour_of(dataset, rnd):
     index = rnd.randrange(n)
     label = dataset.labels[index]
     image = dataset.load_image(index)[0]
-    return sample_of({"img": image, "cls": label.get("cls"),
-                      "bboxes": label.get("bboxes"), "segments": label.get("segments")})
+    near = {"img": image, "cls": label.get("cls"),
+            "bboxes": label.get("bboxes"), "segments": label.get("segments")}
+    # Сосед идёт мимо update_labels_info — порог мелких объектов ему отдельно
+    if getattr(dataset, "min_object", None):
+        from training_svc import min_objects
+
+        near = min_objects.apply(near, dataset.min_object)
+    return sample_of(near)
 
 
 def through_graph(dataset, label):
@@ -273,7 +279,7 @@ def attach(dataset, graph_class, config):
     базой меняет «основу» класса, и подмена падает — проверено 29.11.2026).
     """
     base = graph_class.__bases__[0]
-    if type(dataset) is not base:
+    if type(dataset) not in (base, graph_class):
         raise ValueError(
             f"Онлайн-граф умеет только {base.__name__}, "
             f"а набор читается как {type(dataset).__name__}."

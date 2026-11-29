@@ -107,6 +107,19 @@ PARAM_SPEC = {
     # (решение 11.10.2026: до общего 64 шаг и нормализация как на одной карте).
     "gpus": {"type": "int", "min": 1, "max": 16, "default": 1, "group": "gpu",
              "ultralytics": False},
+    # --- мелкие объекты ---
+    # Объект, у которого меньшая сторона на входе модели (кадр уже приведён к
+    # imgsz по длинной стороне) меньше порога, уходит из разметки
+    # (min_objects.py). Уровни окна запуска — 4, 8, 16, 24, 32, 64 px: 8 —
+    # одна ячейка самой мелкой головы YOLO (P3, шаг 8). Умолчание 16 —
+    # «минимально допустимый», закраска серым и то же правило в проверке
+    # (решение 29.11.2026). Ноль — не отбрасывать.
+    "min_object": {"type": "int", "min": 0, "max": 256, "default": 16,
+                   "group": "data", "ultralytics": False},
+    "min_object_mode": {"type": "str", "default": "paint", "group": "data",
+                        "choices": ["paint", "drop"], "ultralytics": False},
+    "min_object_val": {"type": "bool", "default": True, "group": "data",
+                       "ultralytics": False},
     # --- аугментации YOLO ---
     # «graph» — прежние обучения на наборе с графом, где поверх ничего не
     # применялось. Новым запуском не выбирается: маршрут превращает его в «off».
@@ -396,6 +409,45 @@ def aug_overrides(params, has_graph):
 def train_overrides(params):
     """Параметры, которые уходят в model.train() как есть."""
     return {k: params[k] for k in TRAIN_KEYS if k in params}
+
+
+MIN_OBJECT_KEYS = ("min_object", "min_object_mode", "min_object_val")
+
+
+def min_object_params(params):
+    """Порог мелких объектов нового обучения — целиком в параметрах.
+
+    Не задан — умолчание: так учится и запуск по API, и повтор обучения,
+    сделанного до порога. Ноль — порога нет, и режима с проверкой тоже: на
+    странице обучения им нечего описывать.
+    """
+    out = dict(params or {})
+    out.setdefault("min_object", PARAM_SPEC["min_object"]["default"])
+    if int(out["min_object"]) <= 0:
+        out["min_object"] = 0
+        out.pop("min_object_mode", None)
+        out.pop("min_object_val", None)
+        return out
+    for key in ("min_object_mode", "min_object_val"):
+        out.setdefault(key, PARAM_SPEC[key]["default"])
+    return out
+
+
+def min_object_of(params):
+    """Порог для загрузчика: ``{"px", "paint", "val"}`` или None.
+
+    Ключа нет — порога нет: обучения до 29.11.2026 его не знали, и
+    продолжение такого с last.pt не должно учиться на других данных.
+    """
+    params = params or {}
+    px = int(params.get("min_object") or 0)
+    if px <= 0:
+        return None
+    return {
+        "px": px,
+        "paint": params.get("min_object_mode", "paint") != "drop",
+        "val": bool(params.get("min_object_val", True)),
+    }
 
 
 def resolve_weights(spec, on_progress=None):
