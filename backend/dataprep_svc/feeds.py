@@ -281,6 +281,7 @@ def plan_units(rows, doc_of, picked, split_of, load_version=None):
                 expected = planlib.counts(
                     doc, {binding["source_node"]: len(images)},
                     load_version=load_version,
+                    fanout=crop_fanout(doc, images, picked, load_version),
                 )["outputs"]
             units.append({
                 "part": row["part"],
@@ -307,11 +308,56 @@ def plan_units(rows, doc_of, picked, split_of, load_version=None):
             total = planlib.counts(
                 doc, {u["source_node"]: len(u["images"]) for u in row_units},
                 load_version=load_version,
+                fanout=crop_fanout(doc, [i for u in row_units for i in u["images"]],
+                                   picked, load_version),
             )["outputs"]
             frames = sum(len(u["images"]) for u in row_units) or 1
             for u in row_units:
                 u["expected"] = total * len(u["images"]) / frames
     return units
+
+
+def crop_fanout(doc, images, picked, load_version=None):
+    """Сколько кропов на кадр в среднем даст каждый узел умного кропа графа:
+    ``{номер узла: число}`` для ``plan.counts``.
+
+    Считается по разметке кадров строки — той, что приходит в «Источник»,
+    без картинок и без жребия (``smart_crop.count``). Точно, когда кроп стоит
+    до узлов, двигающих объекты; после них — оценка. Сборщик потом назовёт
+    настоящее число. Узла нет — пусто, и ничего не импортируется.
+    """
+    from dataprep_svc.graph import plan as planlib
+
+    nodes, _ = planlib.expand(doc, load_version or (lambda *_: None))
+    crops = [n for n in nodes if schema.fans_out(n)]
+    if not crops or not images:
+        return {}
+    from dataprep_svc import builder, registry, smart_crop
+
+    anns = getattr(picked, "anns", None) or {}
+    export_id = getattr(picked, "export_id", None) or {}
+    want = getattr(picked, "ann_type", "bbox")
+    labels = []
+    for img in images:
+        w, h = getattr(img, "width", None), getattr(img, "height", None)
+        got = builder.sample_of(img, anns.get(img.id, []), export_id, want, read=False)
+        labels.append((got, w, h))
+    out = {}
+    for node in crops:
+        params = node.get("params") or {}
+        ops = [params] if node["type"] == "aug" else list(params.get("ops") or [])
+        factor = 1.0
+        for op in ops:
+            if (op or {}).get("op") != smart_crop.OP:
+                continue
+            args = registry.clamp_args(smart_crop.OP, op.get("args"))
+            made = sum(smart_crop.count(s.boxes, s.polys, w, h, args) if w and h else 1
+                       for s, w, h in labels)
+            # Не сработав по вероятности, узел пропускает кадр как есть — один.
+            chance = min(1.0, max(0.0, float(op.get("chance", 1.0))))
+            factor *= chance * made / len(labels) + (1.0 - chance)
+        out[node["id"]] = factor
+    return out
 
 
 def _has_mosaic(doc, load_version):

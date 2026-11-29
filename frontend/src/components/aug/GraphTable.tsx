@@ -3,7 +3,7 @@
 import type { ReactNode, SyntheticEvent } from "react";
 import type { GraphSummary } from "../../api/aug";
 import { Button, Popover, Table } from "../../ui";
-import { mult } from "./counts";
+import { multOf } from "./counts";
 import { ru } from "../ru";
 
 const when = (iso: string) =>
@@ -36,7 +36,7 @@ export default function GraphTable({ graphs, onOpen, menu, owner }: {
             </td>
             <td>{g.version ? <span className="ui-mono">v{g.version}</span> : <span className="t-xs t-faint">только черновик</span>}</td>
             <td className="r ui-mono">{g.stats ? ru(g.stats.nodes) : "—"}</td>
-            <td className="r">{g.stats ? <span className="ui-mono gl-big">{mult(g.stats.multiplier)}</span> : <span className="t-faint">—</span>}</td>
+            <td className="r">{g.stats ? <span className="ui-mono gl-big">{multOf(g.stats)}</span> : <span className="t-faint">—</span>}</td>
             <td className="r ui-mono">{g.used_by_sets || <span className="t-faint">—</span>}</td>
             {owner && <td className="t-sm">{g.owner ?? <span className="t-faint">без владельца</span>}</td>}
             <td className="gl-when">{when(g.created_at)}</td>

@@ -116,6 +116,8 @@ export default function NodeInspector({ node, catalogue, readOnly, totals, loose
   const flow = through(totals, node.id);
   const flowText = !flow ? "" : data.kind === "source" ? `выходит ${ru(flow[1])}`
     : data.kind === "output" ? `приходит ${ru(flow[0])}`
+    // Умный кроп: кропов столько, сколько велит разметка, — здесь её нет
+    : cat?.fanout ? `${ru(flow[0])} на входе → от ${ru(flow[1])} на выходе: кропов столько, сколько нужно, чтобы охватить все объекты`
     : `${ru(flow[0])} на входе → ${ru(flow[1])} на выходе`;
 
   const setArg = (key: string, value: unknown) => onChange({ args: { ...((params.args as object) ?? {}), [key]: value } });

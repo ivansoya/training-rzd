@@ -27,7 +27,7 @@ import * as api from "../../api/aug";
 import type { CatalogueNode, GraphDoc, GraphEdge, GraphNode } from "../../api/aug";
 import { Badge, Button, LinkButton, MenuItem, Meta, Notice, Select } from "../../ui";
 import { ago, count, ru } from "../ru";
-import { GraphError, counts, edgeKey, findCycle, fitsPorts, mult, ports } from "./counts";
+import { GraphError, counts, edgeKey, findCycle, fitsPorts, multOf, ports } from "./counts";
 import * as hist from "./history";
 import { WireDraft, edgeTypes, nodeTypes, titleOf, type NodeData, type WireData } from "./GraphNodes";
 import NodeInspector from "./NodeInspector";
@@ -655,13 +655,13 @@ function Editor() {
     saveText,
     graph ? (graph.version ? `версия ${graph.version} из ${versions.length || graph.version}` : "версий пока нет") : null,
     !readOnly && changed ? "правки вне версий" : null,
-    totals ? `${mult(totals.multiplier)} к обучающей части` : null,
+    totals ? `${multOf(totals)} к обучающей части` : null,
   ].filter(Boolean);
 
   const facts: [ReactNode, ReactNode][] = totals ? [
     ["На входе", <><span className="ui-mono">{ru(SAMPLE_BASE * Math.max(1, sources))}</span> <span className="t-faint">кадров, условно</span></>],
     ["В набор", <span className="ui-mono">{ru(totals.outputs)}</span>],
-    ["Рост", <span className="ui-mono">{mult(totals.multiplier)}</span>],
+    ["Рост", <span className="ui-mono">{multOf(totals)}</span>],
   ] : [];
   if (totals && totals.dropped > 0) facts.push(["Брошено", <span className="ge-warn">{count(totals.dropped, "образец", "образца", "образцов")}</span>]);
   const summary = totals ? <Meta items={facts} /> : <p className="ge-loose">{trouble ?? "Граф пока не считается"}</p>;

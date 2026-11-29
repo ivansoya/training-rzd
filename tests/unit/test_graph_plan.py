@@ -42,8 +42,19 @@ def test_поток_считается_как_обещано(name):
     assert got["dropped"] == pytest.approx(want["dropped"])
     assert got["multiplier"] == pytest.approx(want["multiplier"])
     assert got["nodes"] == want["nodes"]
+    assert got["variable"] is want.get("variable", False)
     for wire, value in (want.get("edges") or {}).items():
         assert got["edges"][wire] == pytest.approx(value), wire
+
+
+def test_умный_кроп_множит_по_разметке():
+    """Мастер сборки знает, сколько кропов даст кадр, и подаёт это числом."""
+    fixture = load("smart-crop")
+    got = plan.counts(fixture["doc"], fixture["base"], fanout={"crop": 2.5})
+    assert got["outputs"] == pytest.approx(500)
+    assert got["edges"]["crop:out->x2:in"] == pytest.approx(250)
+    # Меньше одного кропа на кадр не бывает: фон даёт один случайный.
+    assert plan.counts(fixture["doc"], 100, fanout={"crop": 0.2})["outputs"] == pytest.approx(200)
 
 
 @pytest.mark.parametrize("name", ALL)

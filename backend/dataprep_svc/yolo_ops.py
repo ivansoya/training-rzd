@@ -64,13 +64,26 @@ def frame_of(sample):
     return Frame(sample.image, sample.boxes, shapes.wrap(sample.polys))
 
 
+def many():
+    """Свои операции, из которых выходит несколько кадров: ``{операция: функция}``.
+
+    Пока одна — умный кроп (``smart_crop.py``). Импорт местный: тот модуль сам
+    берёт отсюда ``Frame`` и перенос разметки."""
+    from dataprep_svc import smart_crop
+
+    return {smart_crop.OP: smart_crop.run}
+
+
 def owns(op):
-    """Этот ли модуль исполняет операцию."""
-    return op in RUN
+    """Своя ли операция — исполняет ли её ``Step``, а не albumentations."""
+    return op in RUN or op in many()
 
 
 class Step:
-    """Один свой шаг цепочки узла: операция, её доводы и вероятность."""
+    """Один свой шаг цепочки узла: операция, её доводы и вероятность.
+
+    ``fanout`` — шаг отдаёт список кадров (``many``); не сработав по
+    вероятности, он, как любой шаг, пропускает кадр как есть."""
 
     polygons_ok = True
 
@@ -80,16 +93,18 @@ class Step:
         self.op = op
         self.args = registry.clamp_args(op, args)
         self.chance = float(chance)
+        self.fanout = op not in RUN
+        self.fn = RUN[op] if op in RUN else many()[op]
 
     def __call__(self, frame, seed, ctx, min_visibility):
-        """(кадр, сработал ли). Случайность — только от ``seed``."""
+        """(кадр или список кадров, сработал ли). Случайность — только от ``seed``."""
         if ctx is not None and self.op in ctx.skip:
             return frame, False
         rnd = random.Random(int(seed))
         if rnd.random() >= self.chance:
             return frame, False
         gen = np.random.default_rng(int(seed) % (2 ** 64))
-        got = RUN[self.op](frame, self.args, rnd, gen, ctx, float(min_visibility))
+        got = self.fn(frame, self.args, rnd, gen, ctx, float(min_visibility))
         return (frame, False) if got is None else (got, True)
 
 

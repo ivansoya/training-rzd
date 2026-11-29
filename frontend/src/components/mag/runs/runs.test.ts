@@ -118,6 +118,8 @@ describe("страница прогона", () => {
     expect(onlineReady({ version_id: "v", stats: stats() })).toBe(true);   // до 13.09.2026 — один
     expect(onlineReady({ version_id: "v", stats: stats(2) })).toBe(false);
     expect(onlineReady({ version_id: null, stats: stats(1) })).toBe(false);
+    // Умный кроп — только для сборки набора
+    expect(onlineReady({ version_id: "v", stats: { ...stats(1), variable: true } })).toBe(false);
   });
 
   it("подписи кривых по порогу", () => {

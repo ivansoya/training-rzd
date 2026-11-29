@@ -49,6 +49,9 @@ export interface GraphStats {
    *  13.09.2026, поля нет — там источник ровно один и безымянный. */
   sources?: { id: string; name: string }[];
   edges?: Record<string, number>;
+  /** В графе есть умный кроп: кропов на кадр столько, сколько велит разметка,
+   *  и множитель — нижняя граница («×1+»). */
+  variable?: boolean;
 }
 
 export interface GraphSummary {
@@ -112,6 +115,8 @@ export interface CatalogueNode {
   reason: string | null;
   params: ParamSpec[];
   chance: ParamSpec;
+  /** Из одного кадра выходит несколько — сколько, решает разметка (умный кроп). */
+  fanout?: boolean;
 }
 
 export interface Catalogue {

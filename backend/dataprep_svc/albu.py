@@ -149,6 +149,8 @@ def catalogue():
             "group": item["group"],
             "group_title": registry.GROUP_TITLES.get(item["group"], item["group"]),
             "why": item["why"],
+            # Из одного кадра выходит несколько: редактор пишет «×1+», а не «×1».
+            "fanout": bool(item.get("fanout")),
             "available": info["available"],
             "reason": info["reason"],
             "params": [

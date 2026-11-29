@@ -17,7 +17,7 @@ s из N номеров попадает s·N с точностью до еди�
 """
 from itertools import zip_longest
 
-from dataprep_svc import albu, registry, shapes, yolo_ops
+from dataprep_svc import albu, registry, shapes, smart_crop, yolo_ops
 from dataprep_svc.graph import plan as planlib
 from dataprep_svc.graph import rng, schema
 
@@ -97,13 +97,22 @@ class Stages:
     — сами по себе. Узел из одних шагов библиотеки сюда не попадает и
     исполняется как до 29.11.2026: тем же объектом и тем же зерном, иначе
     пересборка старого набора дала бы другие картинки.
+
+    ``fanout`` — в цепочке есть шаг, отдающий несколько кадров (умный кроп):
+    из узла тогда выходит список образцов, и следующие шаги идут по каждому.
     """
 
-    __slots__ = ("steps", "polygons_ok")
+    __slots__ = ("steps", "polygons_ok", "fanout")
 
     def __init__(self, steps):
         self.steps = steps
         self.polygons_ok = all(getattr(s, "polygons_ok", False) for s in steps)
+        self.fanout = any(getattr(s, "fanout", False) for s in steps)
+
+
+# Кропов с одного образца не больше этого: номер k-го кропа в очереди —
+# ordinal · FANOUT + k, и номера разных образцов не сталкиваются.
+FANOUT = smart_crop.MAX_CROPS
 
 
 def place(ordinal) -> float:
@@ -183,7 +192,7 @@ def online_problems(doc, load_version=None, *, polygons):
     Пусто — можно. Правила: ровно один «Источник» (в загрузчике обучения кадр
     один, и вливать его некуда, кроме как в него); все узлы собираются; при
     контурах — каждый узел переносит их точно; при рамках — нет copy-paste,
-    ему нечем вырезать.
+    ему нечем вырезать; нет умного кропа — он только для сборки набора.
     """
     try:
         nodes, edges = planlib.expand(doc, load_version or (lambda *_: None))
@@ -207,6 +216,12 @@ def online_problems(doc, load_version=None, *, polygons):
         if not polygons and any(o["op"] == "YoloCopyPaste" for o in _ops_of(node)):
             out.append(f"Узел {node_label(node)} вырезает объекты по контуру, "
                        "а в наборе рамки.")
+        if any(o["op"] == smart_crop.OP for o in _ops_of(node)):
+            # Решение 29.11.2026: загрузчик отдаёт кадр, уже уменьшенный до
+            # imgsz, — окно в пикселях вырезало бы там другую сцену.
+            out.append(f"Узел {node_label(node)} — умный кроп — только для сборки "
+                       "набора: онлайн кадр уже уменьшен до imgsz, и окно "
+                       "в пикселях вырезало бы не то.")
     return out
 
 
@@ -254,6 +269,9 @@ def apply(compiled, node, sample, seed, ctx=None):
     ``min_visibility`` набора, выпадает.
 
     ``ctx`` — соседи и выключенные операции для своих узлов (``Context``).
+
+    Узел, из которого выходит несколько образцов (умный кроп), — через
+    ``apply_all``: здесь ему нечего вернуть одним образцом.
     """
     pipeline = compiled.pipelines.get(node["id"])
     if pipeline is None:
@@ -263,7 +281,9 @@ def apply(compiled, node, sample, seed, ctx=None):
             f"Узел {node_label(node)} не умеет точно переносить контуры."
         )
     if isinstance(pipeline, Stages):
-        return _apply_stages(compiled, node, pipeline, sample, seed, ctx)
+        if pipeline.fanout:
+            raise ValueError(f"Узел {node_label(node)} выдаёт несколько образцов: apply_all.")
+        return _apply_stages(compiled, node, pipeline, sample, seed, ctx)[0]
 
     albu.seed_compose(pipeline, seed)
 
@@ -293,6 +313,22 @@ def apply(compiled, node, sample, seed, ctx=None):
     )
 
 
+def apply_all(compiled, node, sample, seed, ctx=None):
+    """Все образцы, которые узел делает из одного: список, обычно из одного.
+
+    Больше одного — у узла с умным кропом: кропов столько, сколько нужно,
+    чтобы охватить все объекты кадра. Они получают свои номера
+    ``<sid>.c<k>``, и имена файлов в наборе не сталкиваются."""
+    pipeline = compiled.pipelines.get(node["id"])
+    if not isinstance(pipeline, Stages) or not pipeline.fanout:
+        return [apply(compiled, node, sample, seed, ctx)]
+    if sample.polys and not pipeline.polygons_ok:
+        raise ValueError(
+            f"Узел {node_label(node)} не умеет точно переносить контуры."
+        )
+    return _apply_stages(compiled, node, pipeline, sample, seed, ctx)
+
+
 def _apply_stages(compiled, node, pipeline, sample, seed, ctx):
     """Узел со своими шагами: шаг за шагом, объекты-контуры — насквозь.
 
@@ -300,39 +336,55 @@ def _apply_stages(compiled, node, pipeline, sample, seed, ctx):
     шага: так шаги не крутят одну и ту же случайность. Порог видимости
     проверяется один раз, в конце, по произведению долей всех шагов — как у
     цепочки albumentations.
+
+    Шаг умного кропа разветвляет цепочку: дальше каждый кроп идёт сам. Первый
+    кадр в ряду берёт зерно шага, остальные — производное от него и своего
+    номера, иначе все кропы получили бы одинаковый цвет и шум. Цепочка без
+    такого шага — один кадр с теми же зёрнами, что до 29.11.2026.
+    Возвращает список образцов.
     """
-    frame = yolo_ops.frame_of(sample)
-    fired = [] if compiled.trace else None
+    trace = compiled.trace
+    frames = [(yolo_ops.frame_of(sample), [] if trace else None)]
     for k, step in enumerate(pipeline.steps):
         sub = seed if k == 0 else rng.node_seed(seed, "stage", k)
-        if isinstance(step, yolo_ops.Step):
-            frame, did = step(frame, sub, ctx, compiled.min_visibility)
-            if fired is not None and did:
-                fired.append(step.op)
-            continue
-        albu.seed_compose(step, sub)
-        payload = {
-            "image": frame.image,
-            "bboxes": [b[1:] for b in frame.boxes],
-            "class_labels": [b[0] for b in frame.boxes],
-        }
-        if frame.shapes:
-            payload["polygons"] = frame.shapes
-        done = step(**payload)
-        frame = yolo_ops.Frame(
-            done["image"],
-            [(int(c), *tuple(b)) for c, b in zip(done.get("class_labels", []),
-                                                 done.get("bboxes", []))],
-            done.get("polygons") or [],
-        )
-        applied = done.get("applied_transforms")
-        if fired is not None and applied:
-            fired.extend(name for name, _ in applied)
-    polys = shapes.finish(frame.shapes, compiled.min_visibility)
-    return sample.copy_with(
-        frame.image, frame.boxes, polys, op=(node.get("params") or {}).get("op"),
-        step={"node": node["id"], "fired": fired},
-    )
+        nxt = []
+        for j, (frame, fired) in enumerate(frames):
+            own = sub if j == 0 else rng.node_seed(sub, "crop", j)
+            if isinstance(step, yolo_ops.Step):
+                got, did = step(frame, own, ctx, compiled.min_visibility)
+                for one in (got if isinstance(got, list) else [got]):
+                    nxt.append((one, None if fired is None
+                                else fired + ([step.op] if did else [])))
+                continue
+            albu.seed_compose(step, own)
+            payload = {
+                "image": frame.image,
+                "bboxes": [b[1:] for b in frame.boxes],
+                "class_labels": [b[0] for b in frame.boxes],
+            }
+            if frame.shapes:
+                payload["polygons"] = frame.shapes
+            done = step(**payload)
+            applied = done.get("applied_transforms")
+            nxt.append((yolo_ops.Frame(
+                done["image"],
+                [(int(c), *tuple(b)) for c, b in zip(done.get("class_labels", []),
+                                                     done.get("bboxes", []))],
+                done.get("polygons") or [],
+            ), None if fired is None else fired + [name for name, _ in applied or ()]))
+        frames = nxt
+    op = (node.get("params") or {}).get("op")
+    out = []
+    for m, (frame, fired) in enumerate(frames):
+        polys = shapes.finish(frame.shapes, compiled.min_visibility)
+        step = {"node": node["id"], "fired": fired}
+        sid = ordinal = None
+        if pipeline.fanout:
+            step["crop"] = m
+            sid, ordinal = f"{sample.sid}.c{m}", sample.ordinal * FANOUT + m
+        out.append(sample.copy_with(frame.image, frame.boxes, polys, sid=sid,
+                                    ordinal=ordinal, op=op, step=step))
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -473,14 +525,14 @@ def run_frame(compiled, sample, set_seed, image_id, *, source=None, on_drop=None
         made = []
         for item in arriving:
             seed = rng.node_seed(frame, node_id, item.sid)
-            got = apply(compiled, node, item, seed, ctx)
-            # Пустой образец — потеря только если на входе разметка была:
-            # кадр-фон пуст по замыслу и идёт дальше как есть.
-            if got is None or (got.empty and not item.empty):
-                if on_drop is not None:
-                    on_drop(node_id, "разметка не пережила преобразование")
-                continue
-            made.append(got)
+            for got in apply_all(compiled, node, item, seed, ctx):
+                # Пустой образец — потеря только если на входе разметка была:
+                # кадр-фон пуст по замыслу и идёт дальше как есть.
+                if got is None or (got.empty and not item.empty):
+                    if on_drop is not None:
+                        on_drop(node_id, "разметка не пережила преобразование")
+                    continue
+                made.append(got)
         at_port[(node_id, "out")] = made
 
     return results

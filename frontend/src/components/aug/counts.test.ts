@@ -22,6 +22,7 @@ function load(name: string) {
       dropped: number;
       multiplier: number;
       nodes: number;
+      variable?: boolean;
       edges?: Record<string, number>;
     };
   };
@@ -30,7 +31,7 @@ function load(name: string) {
 describe("счёт по образцам", () => {
   // Блоки клиент сам не разворачивает — их содержимое лежит на сервере,
   // поэтому образец «block» проверяется отдельно, с подставленным множителем.
-  for (const name of ["vagony", "shares", "two-sources", "mosaic", "ragged"]) {
+  for (const name of ["vagony", "shares", "two-sources", "mosaic", "ragged", "smart-crop"]) {
     it(`${name}: числа сходятся с серверными`, () => {
       const fixture = load(name);
       const got = counts(fixture.doc, fixture.base);
@@ -38,6 +39,7 @@ describe("счёт по образцам", () => {
       expect(got.dropped).toBeCloseTo(fixture.expect.dropped, 3);
       expect(got.multiplier).toBeCloseTo(fixture.expect.multiplier, 3);
       expect(got.nodes).toBe(fixture.expect.nodes);
+      expect(got.variable).toBe(fixture.expect.variable ?? false);
       for (const [wire, value] of Object.entries(fixture.expect.edges ?? {})) {
         expect(got.edges[wire], wire).toBeCloseTo(value, 3);
       }

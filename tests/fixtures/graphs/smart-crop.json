@@ -1,0 +1,31 @@
+{
+  "name": "Умный кроп, за ним умножение",
+  "note": "Сколько кропов даст кадр, знает только разметка: без неё узел считается за один кроп на кадр, и итог — нижняя граница (variable).",
+  "base": 100,
+  "doc": {
+    "v": 1,
+    "nodes": [
+      {"id": "s", "type": "source", "params": {"label": "Источник"}},
+      {"id": "crop", "type": "aug", "params": {"label": "Умный кроп", "op": "SmartCrop", "chance": 1, "args": {"width": 640, "height": 640}}},
+      {"id": "x2", "type": "multiply", "params": {"label": "Умножение", "times": 2}},
+      {"id": "end", "type": "output", "params": {"label": "Выход"}}
+    ],
+    "edges": [
+      {"from": "s", "out": "out", "to": "crop", "in": "in"},
+      {"from": "crop", "out": "out", "to": "x2", "in": "in"},
+      {"from": "x2", "out": "out", "to": "end", "in": "in"}
+    ]
+  },
+  "expect": {
+    "outputs": 200,
+    "dropped": 0,
+    "multiplier": 2.0,
+    "nodes": 4,
+    "variable": true,
+    "edges": {
+      "s:out->crop:in": 100,
+      "crop:out->x2:in": 100,
+      "x2:out->end:in": 200
+    }
+  }
+}

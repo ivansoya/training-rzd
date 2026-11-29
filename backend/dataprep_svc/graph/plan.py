@@ -201,8 +201,14 @@ def topo(nodes, edges):
 # --------------------------------------------------------------------------- #
 # Счёт потока
 # --------------------------------------------------------------------------- #
-def counts(doc, base=1.0, load_version=None):
+def counts(doc, base=1.0, load_version=None, fanout=None):
     """Сколько образцов пройдёт по каждому проводу и сколько выйдет всего.
+
+    ``fanout`` — ``{номер узла: кропов на образец}`` для узлов умного кропа:
+    сколько кропов даст кадр, знает только его разметка, и мастер сборки
+    считает это по ней (``feeds.plan_units``). Без числа узел даёт один кроп
+    на образец — меньше не бывает, — а ``variable`` в ответе говорит, что
+    итог тогда нижняя граница.
 
     Числа дробные нарочно: у вероятностного разделителя 1000 × 0,3 — это
     ожидание, а не обещание, и редактор пишет «≈ 300». Округлять здесь значило
@@ -274,7 +280,9 @@ def counts(doc, base=1.0, load_version=None):
             }
         else:
             # aug, flow, merge, order — поток не меняется, только собирается.
-            produced = {"out": incoming_sum(node)}
+            # Кроме умного кропа: у него на образец столько кропов, сколько
+            # насчитала разметка.
+            produced = {"out": incoming_sum(node) * _fan(node, fanout)}
 
         for port, value in produced.items():
             for e in out_edges.get((node_id, port), ()):
@@ -290,9 +298,11 @@ def counts(doc, base=1.0, load_version=None):
         for port in outs:
             if not out_edges.get((node["id"], port)):
                 # Гнездо ни к чему не ведёт: сюда пришедшее пропадает.
-                dropped += _produced_at(node, port, in_edges, per_edge)
+                dropped += _produced_at(node, port, in_edges, per_edge) * _fan(node, fanout)
 
     return {
+        # Есть узел с числом выходов по разметке: без ``fanout`` итог — нижняя граница.
+        "variable": any(schema.fans_out(n) for n in nodes),
         "edges": per_edge,
         "outputs": round(total_out, 4),
         "dropped": round(dropped, 4),
@@ -304,6 +314,14 @@ def counts(doc, base=1.0, load_version=None):
         "source_count": sum(1 for n in nodes if n["type"] in schema.SOURCES),
         "nodes": len(nodes),
     }
+
+
+def _fan(node, fanout):
+    """Сколько образцов узел делает из одного: у умного кропа — по разметке,
+    у прочих — один."""
+    if not schema.fans_out(node):
+        return 1.0
+    return max(1.0, float((fanout or {}).get(node["id"], 1.0)))
 
 
 def _produced_at(node, port, in_edges, per_edge):

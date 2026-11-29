@@ -22,6 +22,21 @@ export class GraphError extends Error {}
 
 const SOURCES: NodeKind[] = ["source", "input"];
 
+/** Операции, из которых выходит несколько образцов: сколько — решает разметка
+ *  кадра (умный кроп). Тот же список, что schema.FANOUT_OPS на сервере. Здесь
+ *  разметки нет, и такой узел считается за один кроп — меньше не бывает. */
+export const FANOUT_OPS = ["SmartCrop"];
+
+export function fansOut(node: GraphNode): boolean {
+  const params = node.params ?? {};
+  if (node.type === "aug") return FANOUT_OPS.includes(String(params.op ?? ""));
+  if (node.type === "flow") {
+    const ops = Array.isArray(params.ops) ? (params.ops as { op?: unknown }[]) : [];
+    return ops.some((o) => FANOUT_OPS.includes(String(o?.op ?? "")));
+  }
+  return false;
+}
+
 // int() и float() питона: null и "" — не числа, дробь отбрасывается, а не округляется.
 const FLOAT_TEXT = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/;
 
@@ -241,7 +256,13 @@ export interface Counts {
    *  спрашивают, что в него вливать. */
   source_count: number;
   nodes: number;
+  /** Есть умный кроп: числа после него — нижняя граница. */
+  variable: boolean;
 }
+
+/** Множитель словами экрана с пометкой нижней границы: «×2», «×1+». */
+export const multOf = (stats: { multiplier: number; variable?: boolean }) =>
+  `${mult(stats.multiplier)}${stats.variable ? "+" : ""}`;
 
 /**
  * Числа на проводах.
@@ -382,5 +403,6 @@ export function counts(
     multiplier: totalIn ? round(outputs / totalIn) : 0,
     source_count: nodes.filter((n) => SOURCES.includes(n.type)).length,
     nodes: nodes.length,
+    variable: nodes.some(fansOut),
   };
 }

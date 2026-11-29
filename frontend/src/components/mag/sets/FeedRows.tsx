@@ -6,7 +6,7 @@ import type { GraphSummary } from "../../../api/aug";
 import type { FeedBinding, FeedPreview, FeedRow } from "../../../api/trainsets";
 import type { Tag } from "../../../api/tags";
 import { Button, ChipToggle, Icon, Pill, Select } from "../../../ui";
-import { mult } from "../../aug/counts";
+import { multOf } from "../../aug/counts";
 import { ru } from "../../ru";
 import Sep from "../../Sep";
 import { TRAIN, VAL } from "./sets";
@@ -52,7 +52,7 @@ export function FeedRows({ part, rows, graphs, tags, preview, frames, onChange }
   const total = preview.filter((p) => p.part === part).reduce((a, p) => a + p.samples, 0);
   const graphOptions = [
     { value: NONE, label: "без графа — как есть" },
-    ...ready.map((g) => ({ value: g.version_id as string, label: <>{g.name}<Sep />v{g.version}</>, hint: mult(g.stats?.multiplier ?? 1) })),
+    ...ready.map((g) => ({ value: g.version_id as string, label: <>{g.name}<Sep />v{g.version}</>, hint: multOf(g.stats ?? { multiplier: 1 }) })),
   ];
 
   return (

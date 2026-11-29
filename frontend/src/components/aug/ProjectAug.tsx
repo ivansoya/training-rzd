@@ -10,7 +10,7 @@ import { useAuth } from "../auth/AuthGate";
 import { Button, Card, Empty, Input, LinkButton, MenuItem, Notice, PageHeader, Popover } from "../../ui";
 import { count } from "../ru";
 import { withSep } from "../Sep";
-import { mult } from "./counts";
+import { multOf } from "./counts";
 import GraphTable from "./GraphTable";
 import { freeName } from "./look";
 
@@ -86,7 +86,7 @@ export default function ProjectAug() {
           <div className="gl-pick">
             {mine.map((g) => (
               <MenuItem key={g.id} icon="workflow" disabled={working}
-                hint={withSep([g.version ? `v${g.version}` : "только черновик", g.stats ? mult(g.stats.multiplier) : ""])}
+                hint={withSep([g.version ? `v${g.version}` : "только черновик", g.stats ? multOf(g.stats) : ""])}
                 onSelect={() => { close(); void act(() => api.linkGraph(code, g.id)); }}>{g.name}</MenuItem>
             ))}
           </div>

@@ -162,9 +162,11 @@ export function augModeOf(value: unknown): AugMode {
   return value === "online" || value === "off" ? value : value === "graph" ? "off" : "yolo";
 }
 
-/** Онлайн годится граф с одним «Источником». У версий до 13.09.2026 списка нет — там он и есть один. */
+/** Онлайн годится граф с одним «Источником» и без умного кропа (он только для сборки набора).
+ *  У версий до 13.09.2026 списка источников нет — там он и есть один. */
 export function onlineReady(g: Pick<GraphSummary, "version_id" | "stats">): boolean {
-  return Boolean(g.version_id) && (g.stats?.sources?.length ?? g.stats?.source_count ?? 1) === 1;
+  return Boolean(g.version_id) && (g.stats?.sources?.length ?? g.stats?.source_count ?? 1) === 1
+    && !g.stats?.variable;
 }
 
 export function paramText(key: string, value: unknown): string {

@@ -78,6 +78,22 @@ def _list(*raws):
     return []
 
 
+# Операции, из которых выходит несколько образцов на один вход, сколько — знает
+# только разметка кадра (умный кроп, ``smart_crop.py``). Счёт до сборки их
+# множитель не знает; браузер держит тот же список (``counts.ts``).
+FANOUT_OPS = ("SmartCrop",)
+
+
+def fans_out(node) -> bool:
+    """Есть ли в узле операция с несколькими выходами."""
+    params = node.get("params") or {}
+    if node.get("type") == "aug":
+        return params.get("op") in FANOUT_OPS
+    if node.get("type") == "flow":
+        return any((o or {}).get("op") in FANOUT_OPS for o in params.get("ops") or [])
+    return False
+
+
 def branches(node) -> int:
     return _int(node.get("params") or {}, "branches", 2, 2, MAX_BRANCHES)
 
