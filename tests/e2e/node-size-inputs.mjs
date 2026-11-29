@@ -1,4 +1,4 @@
-// Инспектор узла: ширина и высота в пикселях — полем ввода, а не ползунком.
+// Инспектор узла: ширина и высота в пикселях — ползунок (пределы) и поле ввода (точное число).
 // Настоящий NodeInspector с узлами «Умный кроп» и «Слияние сеткой», каталог подменён.
 // Запуск: Vite на BASE (задача cut-gallery-dev), затем node tests/e2e/node-size-inputs.mjs.
 import { chromium, expect } from "@playwright/test";
@@ -65,11 +65,11 @@ try {
 
   // --- Умный кроп ---
   await page.goto(`${base}/node-size-check`);
-  const width = page.getByLabel("Ширина, px", { exact: true });
-  const height = page.getByLabel("Высота, px", { exact: true });
+  const width = page.getByLabel("Ширина, px, число", { exact: true });
+  const height = page.getByLabel("Высота, px, число", { exact: true });
   await expect(width).toHaveValue("640");
   await expect(height).toHaveValue("640");
-  expect(await width.getAttribute("type")).not.toBe("range");
+  expect(await page.getByLabel("Ширина, px", { exact: true }).getAttribute("type")).toBe("range");   // ползунок остался
   expect(await page.getByLabel("Порог видимости").getAttribute("type")).toBe("range");
   expect(await page.getByLabel("Срез не тоньше, px").getAttribute("type")).toBe("range");
   await page.screenshot({ path: fileURLToPath(new URL("smart-crop.png", out)), fullPage: true });
@@ -107,9 +107,9 @@ try {
 
   // --- Слияние сеткой ---
   await page.goto(`${base}/node-size-check?kind=mosaic`);
-  const gw = page.getByLabel("Ширина кадра, px", { exact: true });
+  const gw = page.getByLabel("Ширина кадра, px, число", { exact: true });
   await expect(gw).toHaveValue("1280");
-  expect(await gw.getAttribute("type")).not.toBe("range");
+  expect(await page.getByLabel("Ширина кадра, px", { exact: true }).getAttribute("type")).toBe("range");
   expect(await page.getByLabel("Строк", { exact: true }).getAttribute("type")).toBe("range");
   await gw.fill("960");
   await gw.press("Enter");
