@@ -11,6 +11,7 @@ import os
 import time
 
 from sqlalchemy import update
+from ultralytics.data.dataset import YOLODataset
 from ultralytics.models.yolo.detect import DetectionTrainer
 from ultralytics.models.yolo.segment import SegmentationTrainer
 from ultralytics.utils import RANK
@@ -18,12 +19,36 @@ from ultralytics.utils import RANK
 from common import gpu, live
 from common.db import SessionLocal
 from common.models import TrainEpoch, TrainRun, utcnow
-from training_svc import metrics as metrics_lib, trainer as trainer_lib
+from training_svc import metrics as metrics_lib, online_aug, trainer as trainer_lib
 
 HOT_EVERY = 0.8
 
 # Ход этого процесса: бегун кладёт сюда свой, чтобы тренер повесил именно его.
 CURRENT = None
+# Онлайн-граф этого процесса (online_aug.load_config). None — бегун не
+# сказал (процесс карты): граф читается по MAG_RUN_ID; False — графа нет.
+ONLINE = None
+
+
+class GraphYOLODataset(YOLODataset):
+    """Обучающая половина, которую кадр за кадром искажает онлайн-граф.
+
+    Прямой наследник без своих полей: ``online_aug.attach`` подменяет класс
+    датасета, который построил ultralytics, а Python разрешает это только
+    такому. Класс — на уровне модуля: так его найдёт и процесс загрузчика.
+    """
+
+    graph = None
+    graph_skip = frozenset()
+
+    def update_labels_info(self, label):
+        if self.graph:
+            label = online_aug.through_graph(self, label)
+        return super().update_labels_info(label)
+
+    def close_mosaic(self, hyp):
+        super().close_mosaic(hyp)
+        online_aug.close_mosaic(self)
 
 
 class Progress:
@@ -210,6 +235,15 @@ class _Mag:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         _hook(self)
+
+    def build_dataset(self, img_path, mode="train", batch=None):
+        dataset = super().build_dataset(img_path, mode, batch)
+        if mode != "train":
+            return dataset
+        config = online_aug.config_from_env() if ONLINE is None else ONLINE
+        if config:
+            online_aug.attach(dataset, GraphYOLODataset, config)
+        return dataset
 
     def train(self):
         try:

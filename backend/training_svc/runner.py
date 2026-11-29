@@ -165,6 +165,11 @@ def main():
             TrainSetFeed.graph_version_id.isnot(None),
         ).first() is not None
         overrides, aug_mode = trainer.aug_overrides(params, has_graph)
+        # Онлайн-граф — тренеру этого процесса; процессы карт прочтут его сами.
+        from training_svc import online_aug
+
+        progress_lib.ONLINE = (online_aug.load_config(db, run)
+                               if aug_mode == "online" else None) or False
         overrides["workers"] = min(8, cores) if is_cpu else min(4, cores)
         overrides.update(trainer.train_overrides(params))
         overrides.update(

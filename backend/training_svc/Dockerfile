@@ -42,6 +42,9 @@ RUN apt-get update \
 
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app
 COPY common ./common
+# Исполнитель графа аугментаций — для онлайн-графа обучения (online_aug.py).
+# Правка узлов в dataprep_svc требует пересборки и этого образа.
+COPY dataprep_svc ./dataprep_svc
 COPY training_svc ./training_svc
 
 EXPOSE 5000

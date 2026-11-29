@@ -1,16 +1,19 @@
 // Окно запуска обучения: набор, модель, параметры. Умолчания и пределы — с сервера, своих чисел нет.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import * as augApi from "../../../api/aug";
+import type { GraphSummary } from "../../../api/aug";
 import * as runsApi from "../../../api/runs";
 import type { ModelRow, ParamSpec, ParamValue, Run } from "../../../api/runs";
 import * as setsApi from "../../../api/trainsets";
 import type { TrainSet } from "../../../api/trainsets";
-import { Button, Check, Dialog, Field, Icon, Input, Notice, Seg, Select, Switch } from "../../../ui";
+import { Button, Check, Dialog, Field, Icon, Input, Notice, Seg, Select } from "../../../ui";
 import CpuConfirm, { refusalOf, type CardRefusal } from "../../hardware/CpuConfirm";
 import { count, ru } from "../../ru";
 import Sep, { withSep } from "../../Sep";
 import { gb, useGpuState } from "../../shell/useGpuState";
-import { AUG_KEYS } from "./runs";
+import { AUG_KEYS, augModeOf, onlineReady, type AugMode } from "./runs";
 
 const TASK_OF: Record<string, "detect" | "segment"> = { bbox: "detect", polygon: "segment" };
 
@@ -24,8 +27,13 @@ const LABEL: Record<string, string> = {
   translate: "Сдвиг, доля", scale: "Масштаб, ±доля", shear: "Скос, °", perspective: "Перспектива",
   flipud: "Отражение ↕, p", fliplr: "Отражение ↔, p", bgr: "Перестановка каналов, p", mosaic: "Мозаика, p",
   mixup: "Mixup, p", copy_paste: "Copy-paste, p", close_mosaic: "Без мозаики последние N эпох",
+  graph_close_mosaic: "Без мозаики в конце, эпох",
 };
 const MAIN = ["epochs", "imgsz", "batch", "patience"];
+
+const AUG_MODES: { value: AugMode; label: string }[] = [
+  { value: "yolo", label: "Встроенные YOLO" }, { value: "online", label: "Онлайн-граф" }, { value: "off", label: "Без аугментаций" },
+];
 const FINE = ["optimizer", "lr0", "lrf", "momentum", "weight_decay", "warmup_epochs", "freeze", "dropout",
   "label_smoothing", "seed", "workers", "cos_lr"];
 
@@ -57,12 +65,17 @@ export default function RunDialog({ code, seed, onClose, onStarted }: {
   // Карта не вмещает обучение или выключена — окно «на процессоре или отменить».
   const [refusal, setRefusal] = useState<CardRefusal | null>(null);
 
+  // Графы для онлайн-режима: подключённые к проекту и свои.
+  const [graphs, setGraphs] = useState<GraphSummary[] | null>(null);
+
   useEffect(() => {
     setsApi.listSets(code).then((got) => {
       const ready = got.sets.filter((s) => s.status === "ready");
       setSets(ready);
       setSetId((cur) => (ready.some((s) => s.id === cur) ? cur : ready[0]?.id ?? ""));
     }).catch((e) => setError((e as Error).message));
+    augApi.projectGraphs(code).then((got) => setGraphs([...got.graphs, ...got.mine]))
+      .catch(() => setGraphs([]));
   }, [code]);
 
   const set = sets?.find((s) => s.id === setId) ?? null;
@@ -94,7 +107,12 @@ export default function RunDialog({ code, seed, onClose, onStarted }: {
   useEffect(() => { if (seed.name) setName(seed.name); }, [seed.name]);
 
   const chosen = useMemo(() => models.find((m) => m.id === model), [models, model]);
-  const augOn = values.augment_mode !== "off";
+  const mode = augModeOf(values.augment_mode);
+  const usable = useMemo(() => (graphs ?? []).filter(onlineReady), [graphs]);
+  // Выбранный граф — его версия; повтор обучения приносит её же, даже если граф сменил голову.
+  const graphVersion = typeof values.aug_graph === "string" ? values.aug_graph : "";
+  const pickable = usable.some((g) => g.version_id === graphVersion) || !graphVersion ? usable
+    : [...usable, { id: graphVersion, name: "версия из повтора", version: 0, version_id: graphVersion } as GraphSummary];
   const setValue = (key: string, value: ParamValue) => setValues((v) => ({ ...v, [key]: value }));
   const augChanged = AUG_KEYS.some((k) => values[k] !== undefined && values[k] !== augDefaults[k]);
 
@@ -125,10 +143,14 @@ export default function RunDialog({ code, seed, onClose, onStarted }: {
     try {
       const params: Record<string, ParamValue> = {};
       for (const [key, value] of Object.entries(values)) {
-        if (hasGraph && (AUG_KEYS.includes(key) || key === "augment_mode")) continue;
+        // Ручки YOLO — только в режиме YOLO, граф — только онлайн: сервер всё равно
+        // отбросит лишнее, но и страница обучения не должна показывать того, чего не было.
+        if (mode !== "yolo" && AUG_KEYS.includes(key)) continue;
+        if (mode !== "online" && (key === "aug_graph" || key === "graph_close_mosaic")) continue;
         if (value === "" || value === null || value === undefined) continue;
         params[key] = value;
       }
+      params.augment_mode = mode;
       if ("gpus" in params) params.gpus = gpus;
       const run = await runsApi.startRun(code, { set_id: set.id, model, name: name.trim(), params, ...(device ? { device } : {}) });
       setRefusal(null);
@@ -180,7 +202,8 @@ export default function RunDialog({ code, seed, onClose, onStarted }: {
       desc="Обучение встанет в очередь и начнётся, когда освободится карта"
       footer={<>
         <Button variant="ghost" onClick={onClose}>Отмена</Button>
-        <Button variant="primary" icon="play" disabled={busy || !model || !set} onClick={() => void start()}>
+        <Button variant="primary" icon="play" disabled={busy || !model || !set || (mode === "online" && !graphVersion)}
+          onClick={() => void start()}>
           {busy ? "Ставлю в очередь…" : "Запустить"}
         </Button>
       </>}>
@@ -242,24 +265,38 @@ export default function RunDialog({ code, seed, onClose, onStarted }: {
             )}
 
             <section className="rn-form-g">
-              <h4>Аугментации</h4>
-              {hasGraph ? (
-                <Notice tone="info">Набор собран графом «{set?.graph?.name}» v{set?.graph?.version}: искажения уже на диске,
-                  встроенные аугментации YOLO к нему не применяются.</Notice>
-              ) : (
+              <h4>Аугментации на каждой эпохе</h4>
+              {hasGraph && (
+                <Notice tone="info">В наборе уже лежат копии из графа «{set?.graph?.name}» v{set?.graph?.version} — они
+                  одни и те же на всех эпохах. Поверх них выберите, чем искажать кадры на лету.</Notice>
+              )}
+              <div className="row rn-switch">
+                <Seg size="sm" label="Аугментации на лету" value={mode} onChange={(v) => setValue("augment_mode", v)}
+                  options={AUG_MODES} />
+                {mode === "yolo" && augChanged && (
+                  <Button size="sm" variant="ghost" icon="undo" className="rn-push"
+                    onClick={() => setValues((v) => ({ ...v, ...augDefaults, augment_mode: "yolo" }))}>
+                    Вернуть рекомендуемые
+                  </Button>
+                )}
+              </div>
+              {mode === "yolo" && <div className="rn-form-4">{AUG_KEYS.map(field)}</div>}
+              {mode === "online" && (
                 <>
-                  <label className="row rn-switch">
-                    <Switch checked={augOn} onChange={(v) => setValue("augment_mode", v ? "yolo" : "off")}
-                      label="Встроенные аугментации YOLO" />
-                    <span>Встроенные аугментации YOLO</span>
-                    {augOn && augChanged && (
-                      <Button size="sm" variant="ghost" icon="undo" className="rn-push"
-                        onClick={() => setValues((v) => ({ ...v, ...augDefaults, augment_mode: "yolo" }))}>
-                        Вернуть рекомендуемые
-                      </Button>
-                    )}
-                  </label>
-                  {augOn && <div className="rn-form-4">{AUG_KEYS.map(field)}</div>}
+                  <div className="rn-form-2">
+                    <Field label="Граф" hint="Каждый кадр каждой эпохи — через граф. Встроенные YOLO выключены; в последние эпохи мозаика, mixup и copy-paste графа пропускают кадр.">
+                      {(id) => <Select id={id} full value={graphVersion || undefined}
+                        placeholder={graphs === null ? "Загружаю…" : pickable.length ? "Выберите граф" : "Подходящих графов нет"}
+                        onChange={(v) => setValue("aug_graph", v)}
+                        options={pickable.map((g) => ({ value: g.version_id ?? g.id, label: g.name,
+                          hint: g.version ? `v${g.version}` : undefined }))} />}
+                    </Field>
+                    {field("graph_close_mosaic")}
+                  </div>
+                  {graphs !== null && !usable.length && (
+                    <Notice tone="warn">Онлайн подходит только граф с одним «Источником». Соберите такой
+                      в <Link to="/augment">графах аугментаций</Link> — мозаика, аффинное и HSV «как у YOLO» там в группе «В стиле YOLO».</Notice>
+                  )}
                 </>
               )}
             </section>

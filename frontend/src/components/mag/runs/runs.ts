@@ -1,5 +1,6 @@
 // Расчёты экранов «История» и «Прогон» — отдельно от разметки, чтобы закрыть тестами.
 
+import type { GraphSummary } from "../../../api/aug";
 import type { KpiMetrics, Run, RunStatus } from "../../../api/runs";
 
 export const STATUS: Record<RunStatus, { label: string; tone: string; live?: boolean }> = {
@@ -144,12 +145,27 @@ const PARAM_LABEL: Record<string, string> = {
   scale: "Масштаб", shear: "Скос, °", perspective: "Перспектива", flipud: "Отражение ↕",
   fliplr: "Отражение ↔", bgr: "Перестановка каналов", mosaic: "Мозаика", mixup: "Mixup",
   copy_paste: "Copy-paste", close_mosaic: "Без мозаики в конце, эпох",
+  graph_close_mosaic: "Без мозаики в конце, эпох",
 };
 const TRAIN_KEYS = ["epochs", "batch", "patience", "optimizer", "lr0", "lrf", "momentum", "weight_decay",
   "warmup_epochs", "cos_lr", "freeze", "dropout", "label_smoothing", "seed", "workers"];
 export const AUG_KEYS = ["mosaic", "close_mosaic", "fliplr", "flipud", "scale", "translate", "degrees",
   "shear", "perspective", "hsv_h", "hsv_s", "hsv_v", "mixup", "copy_paste", "bgr"];
-export const AUG_MODE: Record<string, string> = { yolo: "встроенные YOLO", off: "выключены", graph: "из графа набора" };
+// «graph» — обучения до 29.11.2026 на наборе с графом: поверх копий на диске тогда не применялось ничего.
+export const AUG_MODE: Record<string, string> = {
+  yolo: "встроенные YOLO", online: "онлайн-граф", off: "выключены", graph: "из графа набора",
+};
+
+/** На лету — одно из трёх (решение 29.11.2026). Прежний «graph» — это «ничего поверх копий набора». */
+export type AugMode = "yolo" | "online" | "off";
+export function augModeOf(value: unknown): AugMode {
+  return value === "online" || value === "off" ? value : value === "graph" ? "off" : "yolo";
+}
+
+/** Онлайн годится граф с одним «Источником». У версий до 13.09.2026 списка нет — там он и есть один. */
+export function onlineReady(g: Pick<GraphSummary, "version_id" | "stats">): boolean {
+  return Boolean(g.version_id) && (g.stats?.sources?.length ?? g.stats?.source_count ?? 1) === 1;
+}
 
 export function paramText(key: string, value: unknown): string {
   if (key === "augment_mode") return AUG_MODE[String(value)] ?? String(value);
@@ -183,6 +199,10 @@ export function paramGroups(run: Run, classes: number | null):
     ...(c ? [["Обучение / проверка", `${(c.train ?? 0).toLocaleString("ru-RU")} / ${(c.val ?? 0).toLocaleString("ru-RU")}`] as ParamRow] : []),
     ["Разметка", run.set.kind === "polygon" ? "контуры" : "рамки"],
     ["Аугментации", paramText("augment_mode", p.augment_mode ?? "yolo")],
+    ...(p.augment_mode === "online" ? [
+      ["Онлайн-граф", run.aug_graph ? `${run.aug_graph.name} v${run.aug_graph.version}` : "удалён"] as ParamRow,
+      ...(has("graph_close_mosaic") ? [[PARAM_LABEL.graph_close_mosaic, paramText("graph_close_mosaic", p.graph_close_mosaic)] as ParamRow] : []),
+    ] : []),
   ] : [["Набор", "удалён"]];
   const aug: ParamRow[] = p.augment_mode === "yolo"
     ? AUG_KEYS.filter(has).map((k) => [PARAM_LABEL[k] ?? k, paramText(k, p[k])]) : [];

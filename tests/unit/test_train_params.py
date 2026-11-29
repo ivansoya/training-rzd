@@ -113,11 +113,38 @@ def test_спецификация_для_формы_повторяет_умол�
 # --------------------------------------------------------------------------- #
 # Аугментации
 # --------------------------------------------------------------------------- #
-def test_набор_из_графа_гасит_аугментации_yolo():
-    over, mode = trainer.aug_overrides({"augment_mode": "yolo", "mosaic": 1.0},
-                                       has_graph=True)
+def test_прежнее_обучение_на_наборе_из_графа_остаётся_без_аугментаций():
+    """Режим не записан — обучение до 29.11.2026: на наборе с графом поверх
+    тогда не применялось ничего, и продолжение не должно это менять."""
+    over, mode = trainer.aug_overrides({"mosaic": 1.0}, has_graph=True)
     assert mode == "graph"
     assert over["mosaic"] == 0.0 and over["fliplr"] == 0.0
+
+
+def test_на_наборе_из_графа_можно_выбрать_yolo():
+    """Решение 29.11.2026: копии графа на диске не заменяют аугментаций на
+    лету — первое обучение «Искры» на них переобучилось к пятой эпохе."""
+    over, mode = trainer.aug_overrides({"augment_mode": "yolo", "mosaic": 1.0},
+                                       has_graph=True)
+    assert mode == "yolo" and over["mosaic"] == 1.0
+
+
+def test_онлайн_граф_гасит_yolo_и_держит_конец_без_мозаики():
+    over, mode = trainer.aug_overrides(
+        {"augment_mode": "online", "mosaic": 1.0, "fliplr": 0.5,
+         "graph_close_mosaic": 7}, has_graph=False)
+    assert mode == "online"
+    assert over["close_mosaic"] == 7
+    assert all(not v for k, v in over.items() if k != "close_mosaic")
+    plain, _ = trainer.aug_overrides({"augment_mode": "online"}, has_graph=False)
+    assert plain["close_mosaic"] == trainer.PARAM_SPEC["graph_close_mosaic"]["default"]
+
+
+def test_параметры_онлайн_графа_не_уходят_в_ultralytics():
+    params = trainer.filter_params({"epochs": 3, "augment_mode": "online",
+                                    "aug_graph": " 1234 ", "graph_close_mosaic": 5})
+    assert params["aug_graph"] == "1234" and params["graph_close_mosaic"] == 5
+    assert trainer.train_overrides(params) == {"epochs": 3}
 
 
 def test_без_графа_берутся_рекомендуемые_значения():

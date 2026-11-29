@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Run } from "../../../api/runs";
 import {
-  confusionView, curveLabel, dayLabel, delta, duration, etaText, filterRuns, groupByDay, paramGroups, runStatus,
-  topConfusions, yoloAugChips,
+  augModeOf, confusionView, curveLabel, dayLabel, delta, duration, etaText, filterRuns, groupByDay, onlineReady,
+  paramGroups, runStatus, topConfusions, yoloAugChips,
 } from "./runs";
 
 const run = (over: Partial<Run>): Run => ({
@@ -92,6 +92,32 @@ describe("страница прогона", () => {
     const rows = (title: string) => ddp.find((x) => x.title === title)!.rows;
     expect(rows("Обучение")).toContainEqual(["Батч", ["16 на карту", "общий 32"]]);
     expect(rows("Железо")).toContainEqual(["Устройство", "карты 2,5"]);
+  });
+
+  it("онлайн-граф: строка графа и конца без мозаики, YOLO не показывается", () => {
+    const r = run({ params: { augment_mode: "online", aug_graph: "v1", graph_close_mosaic: 10, mosaic: 1 },
+      aug_graph: { id: "g", name: "Искра · онлайн", version: 3, version_id: "v1" } });
+    const data = paramGroups(r, null).find((x) => x.title === "Данные")!.rows;
+    expect(data).toContainEqual(["Аугментации", "онлайн-граф"]);
+    expect(data).toContainEqual(["Онлайн-граф", "Искра · онлайн v3"]);
+    expect(data).toContainEqual(["Без мозаики в конце, эпох", "10"]);
+    expect(paramGroups(r, null).some((x) => x.title === "Аугментации YOLO")).toBe(false);
+    expect(yoloAugChips(r.params)).toEqual([]);
+  });
+
+  it("режим на лету: прежний «graph» — это «ничего поверх набора»", () => {
+    expect(augModeOf("graph")).toBe("off");
+    expect(augModeOf(undefined)).toBe("yolo");
+    expect(augModeOf("online")).toBe("online");
+  });
+
+  it("онлайн годится граф с одним источником и сохранённой версией", () => {
+    const stats = (n?: number) => ({ outputs: 1, dropped: 0, multiplier: 1, nodes: 3,
+      ...(n === undefined ? {} : { sources: Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: "" })) }) });
+    expect(onlineReady({ version_id: "v", stats: stats(1) })).toBe(true);
+    expect(onlineReady({ version_id: "v", stats: stats() })).toBe(true);   // до 13.09.2026 — один
+    expect(onlineReady({ version_id: "v", stats: stats(2) })).toBe(false);
+    expect(onlineReady({ version_id: null, stats: stats(1) })).toBe(false);
   });
 
   it("подписи кривых по порогу", () => {

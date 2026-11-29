@@ -7,6 +7,11 @@ Pillow==11.0.0
 opencv-python-headless==4.10.0.84
 numpy==1.26.4
 ultralytics==8.4.84
+# Онлайн-граф (training_svc/online_aug.py) исполняет узлы графа аугментаций
+# тем же движком, что сборка наборов: версия — та же, что у dataprep, иначе
+# одно зерно дало бы при сборке и при обучении разные картинки. Встроенный
+# блок albumentations у ultralytics выключен (trainer._disable_builtin_albumentations).
+albumentations==2.0.8
 # Кадры ролика для агента — тем же декодером, что и закрытие разметки
 # (common/video_frames.py): номер кадра обязан совпадать до единицы.
 av==13.1.0

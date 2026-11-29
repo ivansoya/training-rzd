@@ -97,6 +97,8 @@ export interface Run {
     graphs: GraphRef[];
   } | null;
   params?: Record<string, unknown>;
+  /** Онлайн-граф: применяется к каждому кадру на каждой эпохе. Только в подробностях. */
+  aug_graph?: (GraphRef & { version_id: string }) | null;
   summary?: Record<string, number> | null;
   confusion?: { matrix: number[][]; names: string[] } | null;
   curves?: CurveSeries[] | null;

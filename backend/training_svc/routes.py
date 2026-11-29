@@ -21,7 +21,7 @@ from common.models import (
 )
 from common.web import InputError, int_field, json_body
 from common.storage import load_json
-from training_svc import metrics as metrics_lib, trainer
+from training_svc import metrics as metrics_lib, online_aug, trainer
 
 NOT_YOURS = "Удалять и останавливать чужое может администратор проекта."
 
@@ -471,6 +471,8 @@ def _run_view(db, run, *, full=False, digest=None, graphs=None):
     }
     if full:
         got["params"] = run.params
+        aug_graph = (run.params or {}).get("aug_graph")
+        got["aug_graph"] = online_aug.label_of_version(db, aug_graph) if aug_graph else None
         got["summary"] = run.summary
         got["confusion"] = run.confusion
         got["curves"] = run.curves
@@ -576,20 +578,33 @@ def start_run(code):
             if gate:
                 return jsonify(gate), 409
 
-        # Набор из графа уже аугментирован на диске — встроенные аугментации
-        # YOLO к нему не применяются, что бы ни пришло в запросе. Режим
-        # записывается в параметры, чтобы на странице обучения было видно,
-        # почему ручек аугментаций там нет.
-        has_graph = db.query(TrainSetFeed.id).filter(
-            TrainSetFeed.set_id == tset.id,
-            TrainSetFeed.graph_version_id.isnot(None),
-        ).first() is not None
-        if has_graph:
-            params = {k: v for k, v in params.items()
-                      if k not in trainer.AUG_KEYS}
-            params["augment_mode"] = "graph"
+        # Аугментации на лету — одно из трёх: встроенные YOLO, онлайн-граф или
+        # ничего (решение 29.11.2026). И на наборе с графом тоже: его копии на
+        # диске не заменяют искажений на каждой эпохе. Прежний «graph» —
+        # повтор старого обучения на таком наборе: поверх тогда не было
+        # ничего, это и есть «off».
+        mode = params.get("augment_mode")
+        if mode == "graph":
+            mode = "off"
+        if mode not in ("yolo", "online", "off"):
+            mode = "yolo"
+        if mode == "online":
+            version = online_aug.version_of(db, params.get("aug_graph"))
+            if version is None:
+                return jsonify({"error": "Граф онлайн-аугментаций не найден."}), 404
+            problems = online_aug.problems(db, version, task)
+            if problems:
+                return jsonify({"error": problems[0], "problems": problems}), 400
+            params["aug_graph"] = str(version.id)
+            params.setdefault("graph_close_mosaic",
+                              trainer.PARAM_SPEC["graph_close_mosaic"]["default"])
+            # Ручки YOLO при графе не действуют — и в параметрах их нет,
+            # чтобы страница обучения не показывала того, чего не было.
+            params = {k: v for k, v in params.items() if k not in trainer.AUG_KEYS}
         else:
-            params.setdefault("augment_mode", "yolo")
+            params.pop("aug_graph", None)
+            params.pop("graph_close_mosaic", None)
+        params["augment_mode"] = mode
 
         # Предобученные веса — умолчание; «с нуля» — только по явной галочке,
         # и только у встроенных моделей: у своих описания сети нет.

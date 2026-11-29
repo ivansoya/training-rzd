@@ -10,12 +10,18 @@
 галочке «с нуля». До 08.09.2026 было наоборот, и никто этого не видел:
 ``pretrained: true`` в args.yaml при yaml-модели ничего не значит.
 
-**Аугментации — либо графа, либо YOLO, но не обе.** Набор, собранный графом,
-уже размножен и искажён на диске; поверх него встроенные аугментации YOLO
-выключаются целиком. Набор без графа получает рекомендуемые значения
-ultralytics — мозаику, цвет, отражение, масштаб, — и человек может их
-подкрутить или выключить. Без них сто эпох на одних и тех же кадрах — это
-запоминание: потери обучения падают в тридцать раз, а на проверке растут.
+**Аугментации на лету — либо YOLO, либо онлайн-граф, но не обе.** Без них
+сто эпох на одних и тех же кадрах — это запоминание: потери обучения падают в
+тридцать раз, а на проверке растут. Так и вышло 28.11.2026 с первым обучением
+«Искры»: набор с графом ×2 — одна застывшая копия на кадр — учился вовсе без
+аугментаций, и проверка росла с пятой эпохи. Поэтому и на наборе с графом
+теперь выбирают: встроенные YOLO (умолчание), онлайн-граф или ничего.
+
+Онлайн-граф — граф аугментаций с одним «Источником», который загрузчик
+обучения прогоняет на каждом кадре каждой эпохи (``online_aug.py``). Его узлы
+— те же, что у сборки набора, включая мозаику и прочее «в стиле YOLO»
+(``dataprep_svc/yolo_ops.py``); встроенные аугментации ultralytics при нём
+выключены целиком.
 
 **Параметры проходят через спецификацию.** Что можно задать, какого типа и
 в каких пределах — одно место; ручка и бегун берут отсюда, интерфейс
@@ -102,8 +108,17 @@ PARAM_SPEC = {
     "gpus": {"type": "int", "min": 1, "max": 16, "default": 1, "group": "gpu",
              "ultralytics": False},
     # --- аугментации YOLO ---
+    # «graph» — прежние обучения на наборе с графом, где поверх ничего не
+    # применялось. Новым запуском не выбирается: маршрут превращает его в «off».
     "augment_mode": {"type": "str", "default": "yolo", "group": "aug",
-                     "choices": ["yolo", "off"], "ultralytics": False},
+                     "choices": ["yolo", "online", "off", "graph"],
+                     "ultralytics": False},
+    # Онлайн-граф: версия графа аугментаций и сколько последних эпох его
+    # мозаика, mixup и copy-paste пропускают кадр как есть (close_mosaic YOLO).
+    "aug_graph": {"type": "str", "default": None, "group": "aug",
+                  "ultralytics": False},
+    "graph_close_mosaic": {"type": "int", "min": 0, "max": 1000, "default": 10,
+                           "group": "aug", "ultralytics": False},
     "hsv_h": {"type": "float", "min": 0.0, "max": 1.0, "group": "aug"},
     "hsv_s": {"type": "float", "min": 0.0, "max": 1.0, "group": "aug"},
     "hsv_v": {"type": "float", "min": 0.0, "max": 1.0, "group": "aug"},
@@ -346,19 +361,31 @@ def param_spec_view():
     }
 
 
+AUG_MODES = ("yolo", "online", "off", "graph")
+
+
 def aug_overrides(params, has_graph):
     """Ручки аугментаций для model.train() и словом — какой режим вышел.
 
-    Граф побеждает всё: его набор уже размножен и искажён на диске, и
-    аугментации YOLO поверх него дали бы двойное искажение и потерю
-    воспроизводимости — граф обещает те же картинки по тому же зерну.
+    ``yolo`` — встроенные с рекомендуемыми значениями и правками человека.
+    ``online`` — встроенные выключены, кадры искажает онлайн-граф в
+    загрузчике; ``close_mosaic`` остаётся ultralytics: на нужной эпохе он сам
+    зовёт ``close_mosaic`` датасета и перезапускает загрузчики, а датасет
+    онлайн-графа выключает свои мозаику, mixup и copy-paste.
+    ``off`` и прежний ``graph`` — ничего. Режима нет (обучения до 29.11.2026):
+    у набора с графом это ``graph``, без графа — ``yolo``.
     """
-    if has_graph:
-        return dict(DISABLED_AUG), "graph"
-    mode = (params or {}).get("augment_mode") or "yolo"
-    if mode != "yolo":
-        return dict(DISABLED_AUG), "off"
+    params = params or {}
+    mode = params.get("augment_mode")
+    if mode not in AUG_MODES:
+        mode = "graph" if has_graph else "yolo"
     out = dict(DISABLED_AUG)
+    if mode == "online":
+        spec = PARAM_SPEC["graph_close_mosaic"]
+        out["close_mosaic"] = int(params.get("graph_close_mosaic", spec["default"]))
+        return out, mode
+    if mode != "yolo":
+        return out, mode
     out.update(YOLO_AUG_DEFAULTS)
     for key in AUG_KEYS:
         if key in params:

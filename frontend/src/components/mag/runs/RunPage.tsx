@@ -116,8 +116,10 @@ export default function RunPage() {
   const graphs = run.set?.graphs ?? [];
   const yolo = yoloAugChips(run.params);
   const mode = String(run.params?.augment_mode ?? "yolo");
-  // Явных ручек нет — значит, умолчания ultralytics
-  const augText = mode === "off" ? "выключены" : mode === "graph" ? "из графа набора"
+  const online = mode === "online" ? run.aug_graph ?? null : null;
+  // Явных ручек нет — значит, умолчания ultralytics. Копии графа набора — своими чипами, а здесь — что на лету.
+  const augText = mode === "online" ? (online ? "на каждой эпохе" : "онлайн-граф удалён")
+    : mode === "off" || mode === "graph" ? (graphs.length ? "на лету — нет" : "выключены")
     : yolo.length ? "встроенные YOLO" : "встроенные YOLO, рекомендуемые";
   const prev = run.previous;
 
@@ -162,10 +164,17 @@ export default function RunPage() {
           </> : "удалён"}</dd></div>
           <div><dt>Аугментации</dt><dd className="row wrap" style={{ gap: 4 }}>
             {graphs.map((g) => (
-              <Link key={g.id} to={`/augment/${g.id}`} className="rn-chip-a"><Chip icon="workflow">{g.name} v{g.version}</Chip></Link>
+              <Link key={g.id} to={`/augment/${g.id}`} className="rn-chip-a" title="Копии на диске: собраны вместе с набором">
+                <Chip icon="workflow">{g.name} v{g.version}</Chip>
+              </Link>
             ))}
-            {!graphs.length && yolo.map((y) => <Chip key={y}>{y}</Chip>)}
-            {!graphs.length && <span className={yolo.length ? "t-xs t-faint" : "t-muted"}>{augText}</span>}
+            {online && (
+              <Link to={`/augment/${online.id}`} className="rn-chip-a" title="Применяется к каждому кадру на каждой эпохе">
+                <Chip icon="workflow">онлайн: {online.name} v{online.version}</Chip>
+              </Link>
+            )}
+            {mode === "yolo" && yolo.map((y) => <Chip key={y}>{y}</Chip>)}
+            <span className={yolo.length || online || graphs.length ? "t-xs t-faint" : "t-muted"}>{augText}</span>
           </dd></div>
         </dl>
         {active && <Phase run={run} />}
