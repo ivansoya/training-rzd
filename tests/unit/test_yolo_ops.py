@@ -98,12 +98,44 @@ def test_аффинное_везёт_контур_той_же_матрицей()
     ring = star(160, 90, n=15, low=25, high=60, seed=5)
     args = {"degrees": 25, "translate": 0.1, "scale": 0.4, "shear": 6,
             "perspective": 0.0006}
+    # Порог — с запасом на растеризацию: fillPoly в OpenCV 4.10 (dataprep) и
+    # 4.11 (обучение, opencv-python от ultralytics) закрашивает края по-разному,
+    # и верный код даёт IoU 0,9716 и 0,9692, а контур, сдвинутый на 1 px или на
+    # полпикселя по обеим осям, — не выше 0,938 (замер 29.11.2026). Соглашение
+    # о центре пикселя проверяет тест ниже — по центру пятна, без растров.
     for seed in range(6):
         frame, did, polys = run("YoloAffine", sample(ring), args, seed=seed)
         assert did
         mask = frame.image[..., 0] > 127   # серые поля — 114, ниже порога
         want = raster(polys[0][1], W, H) if polys else np.zeros_like(mask)
-        assert iou(mask, want) >= 0.97, seed
+        assert iou(mask, want) >= 0.95, seed
+
+
+def test_аффинное_ведёт_вершины_туда_же_куда_warpaffine_пиксели():
+    """Центр пикселя — без растеризации контура: пятно Гаусса едет тем же
+    warpAffine, и центр его яркости обязан лечь в центр перенесённого
+    квадрата вокруг пятна. Аффинное переносит центр яркости точно, так что
+    расходиться им нечему, кроме дискретизации. Потерянная поправка в
+    полпикселя уводит центр на десятые доли пикселя, а растры fillPoly разных
+    сборок OpenCV такую ошибку не различают."""
+    cx, cy = 158.3, 91.7
+    yy, xx = np.mgrid[0:H, 0:W]
+    blob = np.exp(-((xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2) / (2 * 4.0 ** 2))
+    image = np.repeat((blob * 255).round().astype(np.uint8)[..., None], 3, axis=2)
+    square = np.array([[cx - 2, cy - 2], [cx + 2, cy - 2], [cx + 2, cy + 2], [cx - 2, cy + 2]])
+    smp = engine.Sample(image, [], [(0, [square])])
+    args = {"degrees": 25, "translate": 0.1, "scale": 0.4, "shear": 6, "perspective": 0.0}
+    for seed in range(8):
+        frame, did, polys = run("YoloAffine", smp, args, seed=seed)
+        assert did and len(polys) == 1
+        want = np.asarray(polys[0][1][0]).mean(axis=0)
+        x0, y0 = np.floor(want - 24).astype(int)
+        win = frame.image[y0:y0 + 48, x0:x0 + 48, 0].astype(float)
+        wy, wx = np.mgrid[0:48, 0:48]
+        far = np.hypot(wx + x0 + 0.5 - want[0], wy + y0 + 0.5 - want[1]) > 16
+        assert win.shape == (48, 48) and win[far].max() < 10, seed   # окно в кадре, полей 114 нет
+        got = np.array([(win * (wx + x0 + 0.5)).sum(), (win * (wy + y0 + 0.5)).sum()]) / win.sum()
+        assert np.hypot(*(got - want)) <= 0.05, (seed, got, want)
 
 
 def test_аффинное_подрезает_уехавшее_за_край():
@@ -118,7 +150,7 @@ def test_аффинное_подрезает_уехавшее_за_край():
             assert r[:, 1].min() >= 0 and r[:, 1].max() <= H
     mask = frame.image[..., 0] > 127
     want = raster(polys[0][1], W, H) if polys else np.zeros_like(mask)
-    assert iou(mask, want) >= 0.97
+    assert iou(mask, want) >= 0.95   # 0,9722 и 0,9682 в OpenCV 4.10/4.11, сдвиг на 1 px — 0,93
 
 
 def test_аффинное_без_движения_отдаёт_тот_же_кадр():
@@ -160,8 +192,11 @@ def test_мозаика_кладёт_четыре_кадра_и_их_конту�
             # вершин, добавленных подрезкой, — до 7 пикселей и на полоске в
             # 97 px, и на объекте в 5900 (замер 29.11.2026). Поэтому мера —
             # число пикселей, а не IoU: на полоске IoU ничего не значит.
+            # fillPoly OpenCV 4.11 (образ обучения) расходится сильнее 4.10 —
+            # до 1,66 прежнего предела max(8, 1,5 %); предел вдвое шире, а
+            # контур, сдвинутый на 1 px, всё равно даёт от 2,75 нового.
             wrong = (mask != raster(parts, W, W)).sum()
-            assert wrong <= max(8, 0.015 * mask.sum()), (seed, cls, wrong)
+            assert wrong <= max(16, 0.03 * mask.sum()), (seed, cls, wrong)
     assert seen == {0, 1, 2, 3}
 
 
