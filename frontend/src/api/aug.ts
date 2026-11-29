@@ -103,6 +103,9 @@ export interface ParamSpec {
   int?: boolean;
   options?: string[];
   default: unknown;
+  /** «input» — число полем ввода, а не ползунком: размер в пикселях (64–4096)
+   *  ползунком точно не поставить. */
+  field?: "input";
 }
 
 export interface CatalogueNode {

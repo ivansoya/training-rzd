@@ -5,6 +5,7 @@
 // нельзя — сервер его всё равно загнёт обратно.
 
 import type { Node } from "@xyflow/react";
+import { useState } from "react";
 import type { Catalogue, ParamSpec } from "../../api/aug";
 import { Badge, Button, Empty, Field, Icon, Input, Range, Select, Switch } from "../../ui";
 import type { Counts } from "./counts";
@@ -16,11 +17,44 @@ import { ru } from "../ru";
 function NumberField({ spec, value, onChange, disabled }: {
   spec: ParamSpec; value: number; onChange: (v: number) => void; disabled?: boolean;
 }) {
+  if (spec.field === "input") return <TypedNumber spec={spec} value={value} onChange={onChange} disabled={disabled} />;
   return (
     <Field label={spec.label} hint={spec.hint ?? undefined} aside={<span className="ui-mono">{num(value, spec.int)}</span>}>
       {(id) => (
         <Range id={id} min={spec.low ?? 0} max={spec.high ?? 1} step={spec.step ?? (spec.int ? 1 : 0.01)} value={value}
           disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+      )}
+    </Field>
+  );
+}
+
+/** Число полем ввода. Значение уходит по Enter или уходу с поля, загнанное в
+ *  пределы, — не на каждую цифру: иначе «1» по пути к «1280» тут же стало бы 64.
+ *  Не число — поле возвращается к прежнему значению; Esc — тоже. */
+function TypedNumber({ spec, value, onChange, disabled }: {
+  spec: ParamSpec; value: number; onChange: (v: number) => void; disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const low = spec.low ?? -Infinity;
+  const high = spec.high ?? Infinity;
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const parsed = Number(draft.replace(/\s/g, "").replace(",", "."));
+    if (!draft.trim() || !Number.isFinite(parsed)) return;
+    const next = Math.min(high, Math.max(low, spec.int ? Math.round(parsed) : parsed));
+    if (next !== value) onChange(next);
+  };
+  const bounds = Number.isFinite(low) && Number.isFinite(high) ? `${num(low, spec.int)}–${num(high, spec.int)}` : undefined;
+  return (
+    <Field label={spec.label} hint={spec.hint ?? undefined} aside={bounds && <span className="t-faint ui-mono">{bounds}</span>}>
+      {(id) => (
+        <Input id={id} className="ui-mono" inputMode={spec.int ? "numeric" : "decimal"} disabled={disabled}
+          value={draft ?? String(value)} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit();
+            if (e.key === "Escape") setDraft(null);
+          }} />
       )}
     </Field>
   );
@@ -189,9 +223,10 @@ export default function NodeInspector({ node, catalogue, readOnly, totals, loose
 
         {data.kind === "mosaic" && (() => {
           const g = grid(asNode);
+          // Ширина и высота в пикселях — полем ввода, строки и столбцы — ползунком.
           const field = (key: "rows" | "cols" | "width" | "height", label: string, low: number, high: number, step = 1) => (
-            <NumberField key={key} spec={whole(key, label, low, high, step)} value={g[key]} disabled={readOnly}
-              onChange={(v) => onChange({ [key]: v })} />
+            <NumberField key={key} disabled={readOnly} value={g[key]} onChange={(v) => onChange({ [key]: v })}
+              spec={{ ...whole(key, label, low, high, step), ...(key === "width" || key === "height" ? { field: "input" as const } : {}) }} />
           );
           return (
             <>

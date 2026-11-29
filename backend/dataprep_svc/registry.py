@@ -51,6 +51,10 @@ def _num(low, high, default, *, step=None, integer=False):
     }
 
 
+# Ключ «field»: «input» — интерфейс рисует число полем ввода, а не ползунком.
+# Так у размеров в пикселях: ползунком 64–4096 точное 1280 не поставить.
+
+
 def _flag(default=False):
     return {"kind": "flag", "default": default}
 
@@ -428,11 +432,11 @@ CATALOGUE = [
                "Обычная обрезка уводит объекты за край и обессмысливает кадр.",
         "params": {
             "height": {
-                "names": ["height"], "label": "Высота",
+                "names": ["height"], "label": "Высота", "field": "input",
                 **_num(64, 2048, 640, integer=True),
             },
             "width": {
-                "names": ["width"], "label": "Ширина",
+                "names": ["width"], "label": "Ширина", "field": "input",
                 **_num(64, 2048, 640, integer=True),
             },
         },
@@ -451,11 +455,11 @@ CATALOGUE = [
                "случайный кроп. Только для сборки набора.",
         "params": {
             "width": {
-                "names": ["width"], "label": "Ширина, px",
+                "names": ["width"], "label": "Ширина, px", "field": "input",
                 **_num(64, 4096, 640, integer=True),
             },
             "height": {
-                "names": ["height"], "label": "Высота, px",
+                "names": ["height"], "label": "Высота, px", "field": "input",
                 **_num(64, 4096, 640, integer=True),
             },
             "min_visibility": {

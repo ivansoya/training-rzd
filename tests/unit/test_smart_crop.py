@@ -66,6 +66,11 @@ def test_узел_в_каталоге_свой_и_с_несколькими_вы
     node = next(n for n in albu.catalogue()["nodes"] if n["op"] == "SmartCrop")
     assert node["fanout"] is True and node["available"]
     assert {p["key"] for p in node["params"]} == {"width", "height", "min_visibility", "min_side"}
+    # Размеры в пикселях — полем ввода, пороги — ползунком
+    fields = {p["key"]: p.get("field") for p in node["params"]}
+    assert fields == {"width": "input", "height": "input", "min_visibility": None, "min_side": None}
+    safe = next(n for n in albu.catalogue()["nodes"] if n["op"] == "RandomSizedBBoxSafeCrop")
+    assert {p["key"]: p.get("field") for p in safe["params"]} == {"width": "input", "height": "input"}
 
 
 # --------------------------------------------------------------------------- #
