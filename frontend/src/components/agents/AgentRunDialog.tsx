@@ -116,9 +116,11 @@ export default function AgentRunDialog({ taskId, initial, onClose, onStarted }: 
   // Из блока ролики блока остаются выбранными и после смены режима
   const pickMode = (m: api.RunMode) => { setMode(m); setVideos(new Set(initial?.videos)); };
   const shows = (m: api.RunMode) => !initial?.modes || initial.modes.includes(m);
-  const sourceKeys = ctx ? Object.keys(ctx.sources) : [];
-  const sourceTitle = (s: string) => SOURCE_TITLE[s as keyof typeof SOURCE_TITLE]
-    ?? `Из разметки «${ctx?.videos.find((v) => v.id === s)?.file_name ?? "ролика"}»`;
+  // Общие блоки — строкой каждый; нарезанные ролики блока (id ролика) — одной строкой на всех.
+  const sourceKeys = ctx ? Object.keys(ctx.sources).filter((s) => s in SOURCE_TITLE) : [];
+  const reels = (initial?.sources ?? []).filter((s) => !(s in SOURCE_TITLE));
+  const reelsNew = ctx ? reels.reduce((sum, s) => sum + (ctx.sources[s]?.new ?? 0), 0) : 0;
+  const reelName = reels.length === 1 ? ctx?.videos.find((v) => v.id === reels[0])?.file_name : null;
 
   // Вердикт сервера — у текущей версии агента; у старой версии памяти может нужно другое.
   const verdict = agent && version?.id === agent.head ? agent.verdict : null;
@@ -231,10 +233,17 @@ export default function AgentRunDialog({ taskId, initial, onClose, onStarted }: 
                   {sourceKeys.filter((s) => !initial?.sources || initial.sources.includes(s)).map((s) => (
                     <Check key={s} checked={sources.has(s)} disabled={ctx.sources[s].new === 0}
                       onChange={(on) => setSources((old) => toggled(old, s, on))}>
-                      <span className="t-ell">{sourceTitle(s)}</span>
+                      <span className="t-ell">{SOURCE_TITLE[s as keyof typeof SOURCE_TITLE]}</span>
                       <span className="t-xs t-faint">{ru(ctx.sources[s].new)} {plural(ctx.sources[s].new, "новый кадр", "новых кадра", "новых кадров")}</span>
                     </Check>
                   ))}
+                  {reels.length > 0 && (
+                    <Check checked={reels.every((s) => sources.has(s))} disabled={reelsNew === 0}
+                      onChange={(on) => setSources((old) => reels.reduce((set, s) => toggled(set, s, on), old))}>
+                      <span className="t-ell">{reelName ? `Нарезано из «${reelName}»` : `Нарезано из ${count(reels.length, "ролика", "роликов", "роликов")} блока`}</span>
+                      <span className="t-xs t-faint">{ru(reelsNew)} {plural(reelsNew, "новый кадр", "новых кадра", "новых кадров")}</span>
+                    </Check>
+                  )}
                   {replacing > 0 && (
                     <p className="t-xs ge-warn">
                       На {ru(replacing)} {plural(replacing, "кадре", "кадрах", "кадрах")} есть непроверенная разметка агентов:

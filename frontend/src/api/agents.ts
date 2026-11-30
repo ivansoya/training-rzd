@@ -188,7 +188,7 @@ export interface RunContext {
   classes: { id: string; class_index: number; name: string; color: string }[];
   /** Сопоставление, запомненное на пару «агент + проект». */
   mappings: Record<string, Record<string, string | null>>;
-  /** Блоки кадров: «files», «videos» (нарезка) и id закрытых размечаемых роликов. */
+  /** Блоки кадров: «files», «videos» (нарезка), «dataset» и id нарезаемых роликов с новыми кадрами. */
   sources: Record<string, { new: number; agent: number }>;
   runs: RunView[];
   can_run: boolean;

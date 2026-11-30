@@ -60,6 +60,29 @@ def test_context_includes_project_tags_and_video_links(scene):
     assert rows[str(annotate.id)]["frames"] == 30
 
 
+def test_context_counts_new_frames_of_each_cut_video(scene):
+    from common.models import Annotation, Image, LabelClass
+
+    client, task, _, cut, annotate, *_ = scene
+    with SessionLocal() as db:
+        cls = LabelClass(project_id=task.project_id, name="Человек", class_index=0, color="#46a758")
+        db.add(cls)
+        frames = {}
+        for name, video, status in [("new", cut, "new"), ("pending", cut, "new"), ("done", cut, "annotated"),
+                                    ("reel", annotate, "new"), ("file", None, "new")]:
+            frames[name] = Image(task_id=task.id, project_id=task.project_id, source_video_id=video and video.id,
+                                 file_name=name + ".jpg", file_path="unused", task_status=status)
+        db.add_all(frames.values()); db.flush()
+        db.add(Annotation(image_id=frames["pending"].id, class_id=cls.id, ann_type="bbox",
+                          geometry={"x": 1, "y": 1, "w": 10, "h": 10}, source="model", pending=True))
+        db.commit()
+    sources = client.get(f"/api/agents/tasks/{task.id}").json["sources"]
+    # Ролик блока «Нарезанные» — свой источник окна запуска, с тем же счётом, что и в «videos».
+    assert sources[str(cut.id)] == sources["videos"] == {"new": 2, "agent": 1}
+    assert sources["files"] == {"new": 1, "agent": 0}
+    assert str(annotate.id) not in sources
+
+
 def test_foreign_context_is_not_accessible(scene):
     client, _, foreign, *_ = scene
     assert client.get(f"/api/agents/tasks/{foreign.id}").status_code == 403

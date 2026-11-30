@@ -404,6 +404,8 @@ def _run_view(db, run):
 
 
 def _source_counts(db, task):
+    """Новые кадры блоков «files», «videos», «dataset» — и каждого нарезаемого ролика по его id:
+    из блока «Нарезанные» и галереи кадров ролика окно запуска размечает только их."""
     out = {}
     for source in task_frames.SOURCES:
         clause = task_frames.source_clause(task.id, source)
@@ -414,6 +416,13 @@ def _source_counts(db, task):
             "agent": db.execute(base.where(Image.task_status == "new",
                                            task_frames.has_pending())).scalar_one(),
         }
+    # Ролики — одним запросом: в таске их бывает тысяча. Ролика без новых кадров здесь нет.
+    out.update({str(video): {"new": new, "agent": agent} for video, new, agent in db.execute(
+        select(Image.source_video_id, func.count(Image.id),
+               func.count(Image.id).filter(task_frames.has_pending()))
+        .where(Image.task_id == task.id, Image.task_status == "new",
+               task_frames.source_clause(task.id, "videos"))
+        .group_by(Image.source_video_id))})
     return out
 
 
