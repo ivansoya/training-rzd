@@ -501,7 +501,8 @@ button.ae-st-r:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 .ae-f-title > b { font-size: 14px; font-weight: 600; }
 .ae-f-title > span { font-size: 12.5px; color: var(--muted-fg); }
 .ae-f-none { margin: 0; font-size: 12.5px; color: var(--faint); }
-.ae-vd { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card); }
+/* ae-vds, не ae-vd: ae-vd — плашка «влезет ли на карту» ниже, её высота 28 px сплющивала счётчики. */
+.ae-vds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card); }
 .ae-vd-c { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px; --vc: var(--muted-fg); }
 .ae-vd-c + .ae-vd-c { border-left: 1px solid var(--border); }
 .ae-vd-c.ok { --vc: var(--st-done); }

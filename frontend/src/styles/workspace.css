@@ -118,7 +118,9 @@ input[type=checkbox]:where(:not(.ui-ctl)):checked::after { border-color: var(--o
 
 /* Разделитель строки — элемент, а не символ. Точка в тексте съезжала с базовой
    линии и на плотной строке читалась как опечатка. */
-.sep { display: inline-block; flex-shrink: 0; width: 1px; height: .9em; margin-inline: 9px; vertical-align: -.12em; background: var(--rule); }
+/* relative — скрытая запятая (.ui-sr, absolute) держится за черту: без этого её блоком был
+   весь документ, и запятые из прокручиваемых колонок растягивали страницу ниже окна. */
+.sep { position: relative; display: inline-block; flex-shrink: 0; width: 1px; height: .9em; margin-inline: 9px; vertical-align: -.12em; background: var(--rule); }
 h4 .sep, h5 .sep, .mag-card-h .sep { margin-inline: 10px; background: var(--hair); }
 /* Во flex-строке с gap отступ черте уже дан — свой margin удвоил бы его */
 :is(.ts-desc, .ae-vd, .ui-seg button, .tp-tagall) > .sep { margin-inline: 0; }

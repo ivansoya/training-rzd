@@ -41,7 +41,7 @@ export default function AgentFound({ kind, title, verdict, colorOf, unchecked }:
   else {
     body = (
       <>
-        <div className="ae-vd">
+        <div className="ae-vds">
           <div className="ae-vd-c ok"><b className="ui-mono">{ru(hit)}</b><small><i />верно</small></div>
           <div className="ae-vd-c bad"><b className="ui-mono">{ru(wrong)}</b><small><i />ложных</small></div>
           <div className="ae-vd-c miss"><b className="ui-mono">{ru(missed)}</b><small><i />не нашёл</small></div>
