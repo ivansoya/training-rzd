@@ -591,7 +591,7 @@ def frame_fns(path, file_name, models, weights, device, picture=None, contour=Tr
     в разметку. `models` — {узел сети или «Сети по тексту»: модель, имя SAM:
     предиктор}, `weights` — {узел сети: строка полки}. `picture` — кадр ролика,
     уже распакованный декодером (PIL, RGB); тогда `path` не читается.
-    `contour=False` — разведка: контур SAM 3 ей не нужен, отдаём только рамку по маске.
+    `contour=False` — разведка: контур SAM 3 и seg-сети ей не нужен, отдаём только рамку.
     `device` — карта или {узел: карта} у агента, поделённого по картам."""
     frame = []
     on = device.get if isinstance(device, dict) else (lambda _nid: device)
@@ -650,11 +650,18 @@ def frame_fns(path, file_name, models, weights, device, picture=None, contour=Tr
                     raise RuntimeError(f"{agent_graph.title(node)}: YOLOE в fp16 не работает с этой версией "
                                        f"ultralytics — переключите «Точность» узла на fp32.") from e
                 raise
-            return [
-                [(c, p, x1, y1, x2 - x1, y2 - y1) for c, p, (x1, y1, x2, y2) in zip(
+            out = []
+            for r in results:
+                found = [(c, p, x1, y1, x2 - x1, y2 - y1) for c, p, (x1, y1, x2, y2) in zip(
                     r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.boxes.xyxy.tolist())]
-                for r in results
-            ]
+                # Своя seg-сеть — контур из её маски; YOLOE «Сети по тексту» отдаёт только рамки.
+                if contour and not text and r.masks is not None:
+                    masks = r.masks.data.bool().cpu().numpy()
+                    k, view = agent_graph.letterbox(masks.shape[1:], r.orig_shape)
+                    found = [(*f, agent_graph.net_outline(f[2:], m, f[1], params, k, view))
+                             for f, m in zip(found, masks)]
+                out.append(found)
+            return out
 
         found = agent_graph.detect(params, w, h, agent_graph.tile_side(node, side), infer)
         # У YOLOE номер класса — место промта среди включённых, а таблица узла

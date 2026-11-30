@@ -321,7 +321,7 @@ const IMGSZ: Limit = { lo: 320, hi: 4096, int: true };
 const PASSES = { tile: { lo: 160, hi: 4096, int: true }, overlap: { lo: 0, hi: 0.9 }, glue: { lo: 0.05, hi: 1 } };
 const CONTOUR = { polygon_points: { lo: 8, hi: 200, int: true }, min_area: { lo: 0, hi: 1_000_000, int: true } };
 export const LIMITS: Record<string, Record<string, Limit>> = {
-  net: { conf: CONF, imgsz: IMGSZ, ...PASSES },
+  net: { conf: CONF, imgsz: IMGSZ, ...PASSES, ...CONTOUR },
   text: { conf: CONF, imgsz: IMGSZ, ...PASSES, ...CONTOUR },
   merge: { inputs: { lo: 2, hi: 8, int: true } },
   nms: { iou: { lo: 0.05, hi: 1 } },

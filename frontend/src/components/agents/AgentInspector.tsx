@@ -376,6 +376,14 @@ export default function AgentInspector({ node, readOnly, weights, sam3Ready, set
               {/* IoU здесь нет: у yolo26 NMS нет вовсе, у yolo11 и v8 он встроен — гасить дубли узлом «NMS». */}
               {number("conf", "Уверенность от", num(p.conf, 0.25), 0.05)}
               {number("imgsz", "Размер входа", num(p.imgsz, weights?.imgsz ?? 640), 32)}
+              {/* seg-веса дают контур своей маской; умолчания — как у «Уточнения SAM». */}
+              {weights?.task === "segment" && (
+                <>
+                  {number("polygon_points", "Точек контура до", num(p.polygon_points, SAM_DEFAULTS.polygon_points), 8)}
+                  {number("min_area", "Кусок от, px² кадра", num(p.min_area, SAM_DEFAULTS.min_area), 16)}
+                  {flag("fill_holes", "Заливать дыры", p.fill_holes !== false)}
+                </>
+              )}
               {netPasses}
               {weights && (
                 <div className="ae-wide">
