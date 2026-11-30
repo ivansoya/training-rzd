@@ -90,7 +90,7 @@ import { useHereBeat } from "./here";
 const KEYS: KeyGroup[] = [
   { title: "Инструменты", keys: [
     ["V", "Выбор и правка"],
-    ["B", "Рамка только на этом кадре"],
+    ["B", "Рамка только на этом кадре: рисовать подряд; выбранную — двигать, тянуть за углы и стороны"],
     ["P", "Контур на этом кадре. Замкнуть — щелчок по первой точке или Enter"],
     ["T", "Трек: объект, живущий во времени"],
     ["A", "Полуавтомат SAM2 поверх рамки, контура или трека"],
@@ -1947,7 +1947,6 @@ export default function VideoAnnotator({
             onSelect={(i, part) => { setGhostOn(null); pick(i, part ?? null); }}
             onMultiSelect={pickAdditional}
             onBoxes={onBoxes}
-            onDrawn={() => setTool("select")}
             onScale={setScale}
             onContext={(i, x, y, at) => setMenu({ i, x, y, part: at?.part })}
             onAutoPoint={onAutoPoint}

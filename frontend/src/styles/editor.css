@@ -58,6 +58,8 @@
 
 .mag-cv.cur-pick { cursor: default; }
 .mag-cv.cur-draw { cursor: crosshair; }
+/* Рамка: прицел, кроме выбранного бокса — его двигают, и над ним курсор переноса */
+.mag-cv.cur-box { cursor: crosshair; }
 .mag-cv.cur-pan { cursor: grab; }
 .mag-cv.cur-grabbing { cursor: grabbing; }
 .mag-cv.cur-auto { cursor: crosshair; }
@@ -200,10 +202,21 @@
   transform: scale(1.3);
 }
 
-.mag-cv-h.tl, .mag-cv-h.br { cursor: nwse-resize; }
-.mag-cv-h.tr, .mag-cv-h.bl { cursor: nesw-resize; }
-.mag-cv-h.tc, .mag-cv-h.bc { cursor: ns-resize; }
-.mag-cv-h.lc, .mag-cv-h.rc { cursor: ew-resize; }
+/* Сторона выбранного бокса тянется целиком: полоса HIT вдоль неё. В покое не видна —
+   её выдаёт курсор, под ним полоса чуть тонируется цветом класса. Углы лежат поверх. */
+.mag-cv-side {
+  fill: transparent;
+  pointer-events: all;
+  transition: fill 0.1s ease;
+}
+.mag-cv-side:hover { fill: color-mix(in srgb, var(--bc) 30%, transparent); }
+
+/* Курсор показывает, куда тянется: у якоря и стороны под мышью и у всей сцены, пока тянут */
+.mag-cv-h.tl, .mag-cv-h.br, .mag-cv.cur-rs-tl, .mag-cv.cur-rs-br { cursor: nwse-resize; }
+.mag-cv-h.tr, .mag-cv-h.bl, .mag-cv.cur-rs-tr, .mag-cv.cur-rs-bl { cursor: nesw-resize; }
+.mag-cv-side.t, .mag-cv-side.b, .mag-cv.cur-rs-t, .mag-cv.cur-rs-b { cursor: ns-resize; }
+.mag-cv-side.l, .mag-cv-side.r, .mag-cv.cur-rs-l, .mag-cv.cur-rs-r { cursor: ew-resize; }
+.mag-cv.cur-move { cursor: move; }
 
 /* Вершина контура — ромб. Тот же знак, что у ключевого кадра в дорожках
    треков: «это положение поставил человек». */
@@ -280,7 +293,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mag-cv-line, .mag-cv-h, .mag-cv-v, .mag-cv-cage,
+  .mag-cv-line, .mag-cv-h, .mag-cv-side, .mag-cv-v, .mag-cv-cage,
   .mag-cv-sh .mag-cv-hit { transition: none; }
   .mag-cv-new { animation: none; opacity: 1; }
 }

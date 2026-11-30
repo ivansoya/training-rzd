@@ -139,14 +139,14 @@ const MAX_ZOOM = 12;
 const MIN_ZOOM = 0.2;
 // Превью — 1280 px; примерно с двукратного оно мылится, тогда тянем оригинал.
 const HIRES_AT = 2;
-const HANDLES = ["tl", "tc", "tr", "lc", "rc", "bl", "bc", "br"];
+// Якоря — только углы; сторона тянется целиком, полосой вдоль неё. Углы лежат поверх сторон.
+const CORNERS = ["tl", "tr", "bl", "br"];
+const SIDES = ["t", "r", "b", "l"];
 // Радиус ромба вершины в экранных пикселях. Ромб той же ширины, что квадратный
 // якорь, «весит» меньше: у него на угол приходится вдвое меньше площади.
 const VERTEX_R = 7;
 // Зона захвата вершины — шире видимого ромба
 const VERTEX_HIT = 13;
-// Углы и середины: середины прибавляются только на крупном объекте.
-const CORNERS = new Set(["tl", "tr", "bl", "br"]);
 // Подпись видна всегда, если меньшая сторона рамки на экране не меньше этого
 const LABEL_AT = 40;
 
@@ -300,7 +300,6 @@ const BoxCanvas = forwardRef<CanvasHandle, {
   onSelect?: (i: number | null, part?: number | null) => void;
   onMultiSelect?: (i: number) => void;
   onBoxes?: (next: CanvasShape[]) => void;
-  onDrawn?: () => void;
   onScale?: (s: number) => void;
   /** Правая кнопка на объекте — меню. `part` называет кольцо под курсором
    *  («убрать этот контур» относится к нему), `vertex` — вершину, если нажали
@@ -334,7 +333,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
     labels = true, editable: canEdit = false, waiting = false, tool = "select", auto = false,
     autoMode = "points", autoPoints, autoPreview = null, activeClass = null,
     selected = null, multiSelected, selectedPart = null, splitParts = false, canMovePoly = false,
-    grid = true, reserve = 210, onSelect, onMultiSelect, onBoxes, onDrawn,
+    grid = true, reserve = 210, onSelect, onMultiSelect, onBoxes,
     onScale, onContext, onPolygon, onAutoPoint, onAutoBox, onAutoCommit,
     ghosts, ghostOn = null, onGhost, onGhostContext,
   },
@@ -382,6 +381,8 @@ const BoxCanvas = forwardRef<CanvasHandle, {
   const [view, setView] = useState({ s: 1, x: 0, y: 0 });
   const [hires, setHires] = useState(false);
   const [dragKind, setDragKind] = useState<Drag["kind"] | null>(null);
+  // Угол или сторона, за которые тянут: курсор держит направление и вне якоря
+  const [grip, setGrip] = useState<string | null>(null);
   const [shift, setShift] = useState(false);
   // Объект под курсором: его подпись проявляется в полную силу
   const [hot, setHot] = useState<number | null>(null);
@@ -616,8 +617,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
       onBoxes?.(boxesRef.current.filter((_, k) => k !== d.i));
       onSelect?.(null);
     }
-    onDrawn?.();
-  }, [onBoxes, onSelect, onDrawn, onAutoPoint, onAutoBox, onAutoCommit]);
+  }, [onBoxes, onSelect, onAutoPoint, onAutoBox, onAutoCommit]);
 
   // Страховка от залипания: если pointerup потерялся (нативный drag, уход из
   // окна, Alt+Tab), объект иначе продолжает ехать за курсором.
@@ -704,6 +704,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
     stageRef.current?.setPointerCapture(e.pointerId);
     dragRef.current = d;
     setDragKind(d.kind);
+    setGrip(d.kind === "resize" ? d.corner : null);
   }
 
   // Порог попадания — всегда HIT экранных пикселей, сколько бы ни было зума.
@@ -713,6 +714,9 @@ const BoxCanvas = forwardRef<CanvasHandle, {
   );
 
   const drawingPolygon = editable && !auto && tool === "polygon" && activeClass !== null;
+  // Режим рамки: мышь замечает только выбранный бокс — его тянут и двигают, — а по
+  // остальным объектам и подписям протяжка рисует новый бокс, не выбирая их.
+  const boxTool = editable && !auto && tool === "box";
 
   function addPoint(p: Point) {
     if (!draftRef.current.length) onSelect?.(null);
@@ -956,9 +960,11 @@ const BoxCanvas = forwardRef<CanvasHandle, {
 
   const cursor = dragKind === "pan"
     ? "grabbing"
+    : dragKind === "resize" && grip ? `rs-${grip}`
+    : dragKind === "move" ? "move"
     : auto && editable ? "auto"
     : shift || (!editable && !waiting) ? "pan"
-    : tool === "box" || tool === "polygon" ? "draw" : "pick";
+    : tool === "box" ? "box" : tool === "polygon" ? "draw" : "pick";
 
   const sx = useCallback(
     (x: number, y: number) => toScreen(x, y, width, height, rect),
@@ -1072,9 +1078,12 @@ const BoxCanvas = forwardRef<CanvasHandle, {
           const outline = contour
             ? ringsPath(s.parts!)
             : `M${px} ${py}H${px2}V${py2}H${px}Z`;
-          const { corners, mids } = affordance(sw, sh);
+          const { sides } = affordance(sw, sh);
           const vertices =
-            contour && on && editable && !drawingPolygon && (multiSelected?.size ?? 0) < 2 && showVertices(s.parts!, width, height, rect);
+            contour && on && editable && !drawingPolygon && !boxTool && (multiSelected?.size ?? 0) < 2 &&
+            showVertices(s.parts!, width, height, rect);
+          // В режиме рамки объект, кроме выбранного бокса, мышь не замечает: нажатие уходит холсту
+          const inert = boxTool && (!on || contour);
 
           function down(e: ReactPointerEvent, part: number) {
             if (e.button !== 0) return;
@@ -1121,29 +1130,36 @@ const BoxCanvas = forwardRef<CanvasHandle, {
             begin(e, { kind: "move", i, part: grip, dx: p.x - from.x, dy: p.y - from.y });
           }
 
+          /** Угол или сторона: протяжка меняет рамку с этой стороны; Shift уходит холсту — панорама. */
+          const gripOf = (corner: string) => ({
+            onContextMenu: (e: React.MouseEvent) => openContext(e, i),
+            onPointerDown: (e: ReactPointerEvent) => {
+              if (e.button !== 0 || e.shiftKey) return;
+              e.preventDefault();
+              e.stopPropagation();
+              begin(e, { kind: "resize", i, corner });
+            },
+          });
+
           // Ручки и вершины выбранного — в верхний слой: иначе их накрывает соседний объект
           const tools = (
             <>
-              {/* Якоря выбранного бокса: четыре угла всегда, середины — у крупного. */}
-              {on && editable && !drawingPolygon && !contour &&
-                HANDLES.filter((c) => (mids && corners) || CORNERS.has(c)).map((corner) => {
-                  const hx = corner.includes("l") ? px : corner.includes("r") ? px2 : (px + px2) / 2;
-                  const hy = corner.includes("t") ? py : corner.includes("b") ? py2 : (py + py2) / 2;
-                  return (
-                    <rect
-                      key={corner}
-                      className={`mag-cv-h ${corner}`}
-                      x={hx - HIT / 2} y={hy - HIT / 2} width={HIT} height={HIT}
-                      onContextMenu={(e) => openContext(e, i)}
-                      onPointerDown={(e) => {
-                        if (e.button !== 0 || e.shiftKey) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        begin(e, { kind: "resize", i, corner });
-                      }}
-                    />
-                  );
-                })}
+              {/* Выбранный бокс: сторона тянется целиком — полосой HIT вдоль неё, у мелкого
+                  её нет, иначе переносить было бы не за что; углы всегда и поверх сторон. */}
+              {on && editable && !drawingPolygon && !contour && [
+                ...(sides ? SIDES : []).map((side) => {
+                  const across = side === "l" || side === "r";
+                  const geo = across
+                    ? { x: (side === "l" ? px : px2) - HIT / 2, y: py, width: HIT, height: Math.max(sh, 0) }
+                    : { x: px, y: (side === "t" ? py : py2) - HIT / 2, width: Math.max(sw, 0), height: HIT };
+                  return <rect key={side} className={`mag-cv-side ${side}`} {...geo} {...gripOf(side)} />;
+                }),
+                ...CORNERS.map((corner) => (
+                  <rect key={corner} className={`mag-cv-h ${corner}`} {...gripOf(corner)}
+                    x={(corner.includes("l") ? px : px2) - HIT / 2} y={(corner.includes("t") ? py : py2) - HIT / 2}
+                    width={HIT} height={HIT} />
+                )),
+              ]}
 
               {/* Вершины контура — ромбы, тем же знаком, что ключи в дорожках
                   треков: «это поставил человек». Убрать вершину — правой
@@ -1221,6 +1237,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
                     d={ringsPath([s.parts![part]])}
                     data-shape={i}
                     data-part={part}
+                    style={inert ? { pointerEvents: "none" } : undefined}
                     onPointerDown={(e) => down(e, part)}
                     onContextMenu={openBodyContext}
                   />
@@ -1230,6 +1247,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
                   className="mag-cv-hit"
                   x={px} y={py} width={Math.max(sw, 0)} height={Math.max(sh, 0)}
                   data-shape={i}
+                  style={inert ? { pointerEvents: "none" } : undefined}
                   onPointerDown={(e) => down(e, 0)}
                   onContextMenu={openBodyContext}
                 />
@@ -1385,7 +1403,9 @@ const BoxCanvas = forwardRef<CanvasHandle, {
                 aria-hidden={off || undefined}
                 className={"mag-cv-lb" + (off ? " off" : "") + (i === selected ? " on" : "") +
                   (hot === i ? " hot" : "") + (inkOn(meta.color) === "dark" ? " ink-dark" : "")}
-                style={{ left: lx, top: py, ["--bc" as string]: meta.color }}
+                style={{ left: lx, top: py, ["--bc" as string]: meta.color,
+                  // В режиме рамки подпись чужого объекта нажатие не ловит: под ней рисуют
+                  ...(boxTool && (i !== selected || isPoly(s)) ? { pointerEvents: "none" } : {}) }}
                 onPointerEnter={() => setHot(i)}
                 onPointerLeave={() => setHot((h) => (h === i ? null : h))}
                 onContextMenu={(e) => openContext(e, i)}

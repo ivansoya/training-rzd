@@ -40,7 +40,7 @@ export function Float({ className, children, label, role }: {
 }
 
 /** Кнопка инструмента: значок и клавиша в углу. */
-export function ToolButton({ icon, label, k, pressed, disabled, title, warming, locked, className, onClick }: {
+export function ToolButton({ icon, label, k, pressed, disabled, title, warming, className, onClick }: {
   icon: IconName;
   label: string;
   k?: string;
@@ -50,8 +50,6 @@ export function ToolButton({ icon, label, k, pressed, disabled, title, warming, 
   title?: string;
   /** Модель ещё поднимается — кнопка пульсирует. */
   warming?: boolean;
-  /** Залипание: рисовать подряд. */
-  locked?: boolean;
   className?: string;
   onClick: () => void;
 }) {
@@ -60,7 +58,6 @@ export function ToolButton({ icon, label, k, pressed, disabled, title, warming, 
       aria-label={label} title={title ?? (k ? `${label} (${k})` : label)} disabled={disabled} onClick={onClick}>
       <Icon name={icon} />
       {k && <span className="ed-tool-k">{k}</span>}
-      {locked && <i className="ed-tool-lock" aria-label="залипание" />}
     </button>
   );
 }

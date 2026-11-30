@@ -88,7 +88,7 @@ const sameSnap = (a: Snap, b: Snap) => sameShapes(a.boxes, b.boxes) && JSON.stri
 const KEYS: KeyGroup[] = [
   { title: "Инструменты", keys: [
     ["V", "Выбор и правка"],
-    ["B", "Рамка. Ещё раз B — залипание, рисовать подряд"],
+    ["B", "Рамка: рисовать подряд; выбранную — двигать, тянуть за углы и стороны"],
     ["P", "Контур. Замкнуть — щелчок по первой точке или Enter"],
     ["Shift+P", "Следующий контур ляжет в выбранный объект"],
     ["A", "Полуавтомат SAM2 поверх рамки или контура"],
@@ -286,7 +286,6 @@ export default function AnnotationEditor({
   // иначе на каждый переход «рамка → контур» приходилось бы включать заново.
   // В «выборе» он просто ничего не делает: рисовать там нечем.
   const [autoOn, setAutoOn] = useState(false);
-  const [lock, setLock] = useState(false);
   // Объект, к которому присоединится следующий замкнутый контур. Пусто —
   // контур станет новым объектом.
   const [addTo, setAddTo] = useState<number | null>(null);
@@ -993,17 +992,6 @@ export default function AnnotationEditor({
     return () => window.clearTimeout(t);
   }, [agentNote]);
 
-  /** Нажатие на инструмент: повторное нажатие включает залипание — им рисуют
-   *  подряд, не возвращаясь в выбор после каждого объекта. */
-  const pickTool = useCallback((want: "box") => {
-    setTool((t) => {
-      if (t === want) { setLock((l) => !l); return t; }
-      setLock(false);
-      return want;
-    });
-    setAddTo(null);
-  }, []);
-
 
   // --- полуавтоматическая разметка ---------------------------------------- #
 
@@ -1185,10 +1173,10 @@ export default function AnnotationEditor({
       }]);
       setSelected(boxes.length);
       setSelPart(0);
-      // Замкнули — возвращаемся в выбор **всегда**, даже при залипании.
+      // Замкнули — возвращаемся в выбор **всегда**.
       // Готовый контур почти никогда не бывает готов с первого раза: следом
-      // идёт правка, а не второй контур. Залипание осталось у рамки, где
-      // объекты действительно рисуют подряд.
+      // идёт правка, а не второй контур. Рамка, наоборот, из своего режима не
+      // выходит: ими рисуют подряд.
       setTool("select");
     },
     [frozen, active, addTo, boxes, edit]
@@ -1371,7 +1359,7 @@ export default function AnnotationEditor({
           // Полуавтомат Esc не забывает: он запомнен, а не включён «сейчас».
           // Забыв его тут, мы заставили бы включать заново после каждого
           // выхода из инструмента — то есть постоянно.
-          else if (tool !== "select") { setTool("select"); setLock(false); }
+          else if (tool !== "select") setTool("select");
           else if (selected !== null) pick(null);
           else void close();
           break;
@@ -1393,9 +1381,9 @@ export default function AnnotationEditor({
         case "ArrowRight": go(1); break;
         case "ArrowLeft": go(-1); break;
         case "KeyV":
-          setTool("select"); setLock(false); setAddTo(null);
+          setTool("select"); setAddTo(null);
           break;
-        case "KeyB": if (!frozen) pickTool("box"); break;
+        case "KeyB": if (!frozen) { setTool("box"); setAddTo(null); } break;
         case "KeyP":
           // Без залипания: контур всё равно возвращает в выбор после
           // замыкания, и второе нажатие P только заводило бы флаг, который
@@ -1458,7 +1446,7 @@ export default function AnnotationEditor({
       document.body.style.overflow = "";
     };
   }, [go, next, close, step, selected, selPart, splitParts, classes, tool, autoOn,
-      addTo, frozen, pickTool, addContour, toggle, trash, boxes, edit, pick,
+      addTo, frozen, addContour, toggle, trash, boxes, edit, pick,
       pickClass, auto.state, pickAuto, autoPrev, autoPts, clearAuto, commitAuto, canEmpty,
       confirmFrame, rejectFrame, goReview, runAgent, ds, emptyInDataset, dropFromDataset, goAsked, startAsk, mark]);
 
@@ -1636,7 +1624,7 @@ export default function AnnotationEditor({
             onClick={() => {
               if (editing) {
                 void flush();
-                setTool("select"); setLock(false); setAddTo(null); setMenu(null); clearAuto();
+                setTool("select"); setAddTo(null); setMenu(null); clearAuto();
               }
               setEditing(!editing);
             }}>
@@ -1700,7 +1688,6 @@ export default function AnnotationEditor({
           onSelect={pick}
           onMultiSelect={pickAdditional}
           onBoxes={edit}
-          onDrawn={() => { if (!lock) setTool("select"); }}
           onPolygon={onPolygon}
           onScale={setScale}
           onContext={(i, x, y, at) => {
@@ -1714,9 +1701,9 @@ export default function AnnotationEditor({
         {panels && !hide && (
           <Float className="ed-top" role="toolbar" label="Инструменты">
             <ToolButton icon="pointer" label="Выбор" k="V" pressed={tool === "select"}
-              onClick={() => { setTool("select"); setLock(false); setAddTo(null); }} />
+              onClick={() => { setTool("select"); setAddTo(null); }} />
             <ToolButton icon="bbox" label="Рамка" k="B" pressed={tool === "box"} disabled={frozen}
-              locked={tool === "box" && lock} onClick={() => pickTool("box")} />
+              onClick={() => { setTool("box"); setAddTo(null); }} />
             <ToolButton icon="poly" label="Контур" k="P" pressed={tool === "polygon"} disabled={frozen}
               onClick={() => { setTool("polygon"); setAddTo(null); }} />
             <ToolMenu label="Настройки контура" width={260}>

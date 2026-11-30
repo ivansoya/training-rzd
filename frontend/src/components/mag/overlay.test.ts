@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   ANCHORS_AT,
-  MIDS_AT,
   VERTEX_EDGE,
   affordance,
   diamond,
@@ -43,28 +42,24 @@ describe("кадр и экран", () => {
 });
 
 describe("что показывать у объекта", () => {
-  it("мелкий объект якорей не показывает", () => {
-    expect(affordance(30, 30)).toEqual({ corners: false, mids: false });
+  it("у мелкого стороны не тянутся — только углы", () => {
+    expect(affordance(30, 30)).toEqual({ sides: false });
   });
 
-  it("средний показывает углы", () => {
-    expect(affordance(ANCHORS_AT, ANCHORS_AT)).toEqual({ corners: true, mids: false });
-  });
-
-  it("крупный показывает и середины", () => {
-    expect(affordance(MIDS_AT, MIDS_AT)).toEqual({ corners: true, mids: true });
+  it("у среднего тянутся и стороны", () => {
+    expect(affordance(ANCHORS_AT, ANCHORS_AT)).toEqual({ sides: true });
   });
 
   it("решает по меньшей стороне", () => {
-    // Плашка 300×20: между углами вертикальной грани ставить нечего.
-    expect(affordance(300, 20)).toEqual({ corners: false, mids: false });
+    // Плашка 300×20: полосы верхней и нижней сторон закрыли бы её целиком.
+    expect(affordance(300, 20)).toEqual({ sides: false });
   });
 
-  it("тот же объект на зуме якоря получает", () => {
+  it("тот же объект на зуме стороны получает", () => {
     // Объект 20×20 пикселей кадра: на отдалении вдвое это 10 экранных,
     // на приближении вчетверо — 80. Решает экран, а не зум сам по себе.
-    expect(affordance(10, 10).corners).toBe(false);
-    expect(affordance(80, 80).corners).toBe(true);
+    expect(affordance(10, 10).sides).toBe(false);
+    expect(affordance(80, 80).sides).toBe(true);
   });
 });
 

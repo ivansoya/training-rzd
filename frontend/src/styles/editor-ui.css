@@ -64,7 +64,6 @@
 .ed-tool:disabled { opacity: .45; cursor: not-allowed; }
 .ed-tool.empty-idle { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-empty) 45%, transparent); }
 .ed-tool-k { position: absolute; right: 2px; bottom: 1px; font: 600 8.5px var(--mono); opacity: .7; }
-.ed-tool-lock { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .ed-tool.warming { animation: ed-blink 1.2s ease-in-out infinite; }
 .ed-tool-more {
   width: 18px; height: 32px; margin-left: -2px; padding: 0; display: grid; place-items: center; flex: none;
