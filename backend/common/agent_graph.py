@@ -775,8 +775,8 @@ def text_outline(box, mask, conf, params, k, pad=(0, 0)):
     (замер 07.10.2026: 22 находки из 22, маска сходится с ручным SAM2), поэтому
     маска по рамке не режется, а рамкой становятся её границы.
 
-    Так же — маска «Сети» на seg-весах: она во входе модели, а `pad` — поля
-    (x, y), которыми ultralytics дополнил ужатый кадр до входа (letterbox)."""
+    Так же — маска «Сети» на seg-весах: она в пикселях кадра (`k` = 1) и только
+    по рамке находки, а `pad` — минус левый верхний угол этой вырезки."""
     dx, dy = pad
     small = {"box": (box[0] * k + dx, box[1] * k + dy, box[2] * k, box[3] * k)}
     # «Кусок от, px²» задан в пикселях кадра, а маска — во входе модели: переводим.
@@ -788,30 +788,6 @@ def text_outline(box, mask, conf, params, k, pad=(0, 0)):
     x, y, w, h = got["box"]
     return {"box": ((x - dx) / k, (y - dy) / k, w / k, h / k), "sam": got["sam"],
             "parts": [[[(px - dx) / k, (py - dy) / k] for px, py in ring] for ring in got["parts"]]}
-
-
-def letterbox(mask_shape, frame_shape):
-    """(k, кадр во входе (x0, y0, x1, y1)): ultralytics ужал кадр (h, w) в `k` раз
-    и дополнил полями поровну с двух сторон — те же числа, что у `ops.scale_masks`."""
-    (mh, mw), (fh, fw) = mask_shape, frame_shape
-    k = min(mh / fh, mw / fw)
-    px, py = (mw - round(fw * k)) / 2, (mh - round(fh * k)) / 2
-    return k, (round(px - 0.1), round(py - 0.1), mw - round(px + 0.1), mh - round(py + 0.1))
-
-
-def net_outline(box, mask, conf, params, k, view):
-    """Контур «Сети» на seg-весах по маске во входе модели (`text_outline`).
-
-    Сеть уже обрезала маску своей рамкой, поэтому чистим не весь вход, а рамку
-    с запасом: на кадре с десятками находок это в разы быстрее. Режет она на
-    протомасках (¼ входа) и потом растягивает — край выходит за рамку до 8 px входа.
-    Поля входа не в счёт: рамку у края ultralytics подрезает по кадру, а маску — нет."""
-    x, y, w, h = (v * k for v in box)
-    mx, my = w * MASK_SLACK + 8, h * MASK_SLACK + 8
-    x0, y0 = max(view[0], int(view[0] + x - mx)), max(view[1], int(view[1] + y - my))
-    x1 = min(view[2], int(math.ceil(view[0] + x + w + mx)))
-    y1 = min(view[3], int(math.ceil(view[1] + y + h + my)))
-    return text_outline(box, mask[y0:y1, x0:x1], conf, params, k, (view[0] - x0, view[1] - y0))
 
 
 # --------------------------------------------------------------------------- #

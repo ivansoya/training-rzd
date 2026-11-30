@@ -475,25 +475,17 @@ def test_текст_контур_sam3_не_режется_по_короткой_
     assert len(got["parts"]) == 1
 
 
-def test_сеть_seg_контур_из_маски_во_входе_с_полями():
+def test_сеть_seg_контур_из_маски_рамки_в_пикселях_кадра():
     np = pytest.importorskip("numpy")
     pytest.importorskip("cv2")
-    # Кадр 400×200 на входе 320×320: ужат в 0,8, сверху и снизу поля по 80.
-    k, view = ag.letterbox((320, 320), (200, 400))
-    assert (k, view) == (0.8, (0, 80, 320, 240))
-    mask = np.zeros((320, 320), dtype=bool)
-    mask[80 + 40:80 + 120, 80:240] = True   # объект кадра x 100..299, y 50..149
-    mask[5:15, 5:15] = True                 # чужое пятно далеко от рамки — не в счёт
-    got = ag.net_outline((100, 50, 200, 100), mask, 0.7, {}, k, view)
+    # Маска рамки (100, 50, 200, 100) — вырезка кадра с угла (100, 50); объект занимает её всю.
+    mask = np.ones((100, 200), dtype=np.uint8)
+    got = ag.text_outline((100, 50, 200, 100), mask, 0.7, {}, 1, (-100, -50))
     assert got["box"] == (100, 50, 200, 100)
     pts = [pt for ring in got["parts"] for pt in ring]
-    assert len(got["parts"]) == 1 and min(x for x, _ in pts) == 100 and max(y for _, y in pts) < 150
+    assert min(x for x, _ in pts) == 100 and max(y for _, y in pts) == 149
     # «Кусок от» — в пикселях кадра: 200×100 = 20 000 px² отсекает объект целиком.
-    assert ag.net_outline((100, 50, 200, 100), mask, 0.7, {"min_area": 20_001}, k, view) is None
-    # У нижнего края маска залезла на поля входа — контур кончается краем кадра.
-    edge = np.zeros((320, 320), dtype=bool)
-    edge[200:300, 80:240] = True            # кадр y 150..199, дальше поля
-    assert ag.net_outline((100, 150, 200, 50), edge, 0.7, {}, k, view)["box"] == (100, 150, 200, 50)
+    assert ag.text_outline((100, 50, 200, 100), mask, 0.7, {"min_area": 20_001}, 1, (-100, -50)) is None
     assert ag.LIMITS["net"]["polygon_points"] == ag.LIMITS["sam"]["polygon_points"]
 
 

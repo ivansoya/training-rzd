@@ -23,8 +23,10 @@
 """
 import ctypes
 import fcntl
+import functools
 import gc
 import logging
+import math
 import os
 import threading
 import time
@@ -635,15 +637,22 @@ def frame_fns(path, file_name, models, weights, device, picture=None, contour=Tr
         # fp16 — только на карте: на процессоре половинная точность медленнее или не работает вовсе.
         half = text and agent_graph.text_half(params) and getattr(on(node["id"]), "type", "cuda") != "cpu"
 
+        model = models[node["id"]]
+        # Своя seg-сеть — контур из её маски, своим предиктором (`box_masks`); YOLOE «Сети по тексту» — рамки.
+        boxed = contour and not text and getattr(model, "task", None) == "segment"
+        if boxed and not isinstance(model.predictor, _box_masks_predictor()):
+            model.predictor = None   # ultralytics берёт класс предиктора, только когда создаёт его
+
         def infer(views):
             # IoU не передаём: встроенный NMS у yolo11 и v8 работает со своим
             # мягким 0,7, у yolo26 его нет вовсе. Строже — узел «NMS» в графе.
             # Тайл другого размера ultralytics сам растянет или ужмёт до входа.
             try:
-                results = models[node["id"]].predict(
+                results = model.predict(
                     [crop(v) for v in views], verbose=False, device=on(node["id"]), conf=conf,
                     # ultralytics требует кратность шагу сети — 32.
                     imgsz=max(32, round(side / 32) * 32), **({"quantize": 16} if half else {}),
+                    **({"predictor": _box_masks_predictor()} if boxed else {}),
                 )
             except RuntimeError as e:
                 if half and ("Half" in str(e) or "dtype" in str(e)):
@@ -654,12 +663,10 @@ def frame_fns(path, file_name, models, weights, device, picture=None, contour=Tr
             for r in results:
                 found = [(c, p, x1, y1, x2 - x1, y2 - y1) for c, p, (x1, y1, x2, y2) in zip(
                     r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.boxes.xyxy.tolist())]
-                # Своя seg-сеть — контур из её маски; YOLOE «Сети по тексту» отдаёт только рамки.
-                if contour and not text and r.masks is not None:
-                    masks = r.masks.data.bool().cpu().numpy()
-                    k, view = agent_graph.letterbox(masks.shape[1:], r.orig_shape)
-                    found = [(*f, agent_graph.net_outline(f[2:], m, f[1], params, k, view))
-                             for f, m in zip(found, masks)]
+                if boxed:
+                    # Маска уже в пикселях кадра и только по рамке: перевода разрешения нет, сдвиг — угол рамки.
+                    found = [(*f, agent_graph.text_outline(f[2:], m, f[1], params, 1, (-x0, -y0)) if m.size else None)
+                             for f, (x0, y0, m) in zip(found, r.box_masks)]
                 out.append(found)
             return out
 
@@ -857,6 +864,57 @@ def _half_masks():
 
     process_mask.half_safe = True
     ops.process_mask = process_mask
+
+
+@functools.cache
+def _box_masks_predictor():
+    """Предиктор seg-весов «Сети»: у результата `box_masks` — маска каждой находки по её рамке.
+
+    Обычные маски ultralytics режутся рамкой по сетке протомасок (¼ входа) и отдаются в разрешении
+    входа — на кадре 3040 это уступы вдоль рамки и лесенка по 3 px (AGENT-SEG-MASKRES, 30.11.2026:
+    IoU с ручными полигонами 0,685 против 0,748 у масок в разрешении кадра). `retina_masks` дал бы
+    разрешение кадра, но держит N×H×W на весь кадр; здесь — те же числа только по пикселям рамок."""
+    from ultralytics.engine.results import Results
+    from ultralytics.models.yolo.segment import SegmentationPredictor
+    from ultralytics.utils import ops
+
+    class BoxMasks(SegmentationPredictor):
+        def construct_result(self, pred, img, orig_img, img_path, proto):
+            pred[:, :4] = ops.scale_boxes(img.shape[2:], pred[:, :4], orig_img.shape)
+            result = Results(orig_img, path=img_path, names=self.model.names, boxes=pred[:, :6])
+            result.box_masks = box_masks(proto, pred[:, 6:], pred[:, :4], orig_img.shape[:2])
+            return result
+
+    return BoxMasks
+
+
+def box_masks(protos, coefs, boxes, shape):
+    """[(x0, y0, маска uint8 рамки)] в пикселях кадра (h, w) — числа `ops.process_mask_native`:
+    протомаски без полей входа (как `scale_masks`), билинейно до кадра, порог 0, рамкой как `crop_mask`
+    (столбцы x1 ≤ r < x2). Билинейное растяжение — `grid_sample` по центрам пикселей рамки."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    c, mh, mw = protos.shape
+    h, w = shape
+    gain = min(mh / h, mw / w)
+    pw, ph = (mw - round(w * gain)) / 2, (mh - round(h * gain)) / 2
+    inner = protos.float()[:, round(ph - 0.1):mh - round(ph + 0.1), round(pw - 0.1):mw - round(pw + 0.1)]
+    out = []
+    for coef, (bx1, by1, bx2, by2) in zip(coefs.float(), boxes.tolist()):
+        x0, x1 = (min(w, max(0, math.ceil(v))) for v in (bx1, bx2))
+        y0, y1 = (min(h, max(0, math.ceil(v))) for v in (by1, by2))
+        if x1 <= x0 or y1 <= y0:
+            out.append((x0, y0, np.zeros((0, 0), np.uint8)))
+            continue
+        logits = (coef @ inner.reshape(c, -1)).view(1, 1, *inner.shape[1:])
+        gx = (torch.arange(x0, x1, device=logits.device, dtype=torch.float32) + 0.5) / w * 2 - 1
+        gy = (torch.arange(y0, y1, device=logits.device, dtype=torch.float32) + 0.5) / h * 2 - 1
+        grid = torch.stack(torch.meshgrid(gx, gy, indexing="xy"), -1)[None]
+        got = F.grid_sample(logits, grid, mode="bilinear", padding_mode="border", align_corners=False)[0, 0]
+        out.append((x0, y0, (got > 0).to(torch.uint8).cpu().numpy()))
+    return out
 
 
 def sam3_predictor_class(on_cpu=False):
