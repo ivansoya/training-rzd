@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import time
 import unicodedata
+from datetime import timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +17,9 @@ from sqlalchemy import select
 from common import config
 from common.models import Image, LabelClass, Superclass, TrainSetSplit
 from common.storage import load_json, save_json
+
+# Москва без перехода на летнее время с 2014 года: tzdata в образе не нужна
+MOSCOW = timezone(timedelta(hours=3), 'MSK')
 
 
 def originals(db, run):
@@ -82,7 +86,12 @@ def package_inputs(db, run, run_dir):
         data = yaml.safe_load(snapshot.read_text(encoding='utf-8'))
         if isinstance(data, dict):
             names = data.get('names')
-    return dict(model_id=f'run-{run.id}', name=run.name, base_model=run.base_model, palette=palette, names=names)
+    trained = run.finished_at or run.started_at or run.created_at
+    if trained.tzinfo is None:
+        trained = trained.replace(tzinfo=timezone.utc)
+    version_date = trained.astimezone(MOSCOW).date().isoformat()
+    return dict(model_id=f'run-{run.id}', name=run.name, base_model=run.base_model, palette=palette, names=names,
+                version_date=version_date)
 
 
 def handle(db, run, user, artifact=None):

@@ -2,6 +2,7 @@ import hashlib
 import json
 import uuid
 import zipfile
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from flask import Flask
@@ -72,6 +73,8 @@ def test_queue_duplicate_input_and_download(tmp_path, monkeypatch):
 
     run.name = 'Станция «Ёлки»'
     run.base_model = 'yolo11n'
+    run.created_at = run.started_at = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    run.finished_at = datetime(2026, 12, 3, 22, 30, tzinfo=timezone.utc)
     db.execute = lambda _: []
     (home / 'data.yaml').write_text('names: {0: "Ёлка"}', encoding='utf-8')
     assert client.post('/export', json={**params, 'format': 'zip'}).status_code == 400
@@ -82,6 +85,7 @@ def test_queue_duplicate_input_and_download(tmp_path, monkeypatch):
     folder = home / 'rknn' / package['id']
     inputs = json.loads((folder / 'input.json').read_text(encoding='utf-8'))
     assert inputs['name'] == run.name and inputs['names'] == {'0': 'Ёлка'}
+    assert inputs['version_date'] == '2026-12-04'
     (folder / 'model.rjdm').write_bytes(b'archive')
     (folder / 'status.json').write_text(json.dumps({**package, 'state': 'done'}))
     response = client.get('/download/' + package['id'])

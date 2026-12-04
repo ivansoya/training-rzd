@@ -5,7 +5,7 @@ import json
 import re
 import unicodedata
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from importlib.metadata import version
 
 
@@ -109,8 +109,15 @@ def manifest(model, inputs, job):
     model_id = inputs['model_id']
     if not re.fullmatch(r'[a-z0-9_-]{1,64}', model_id):
         raise ValueError('RJDM: неверный идентификатор модели.')
+    version_date = inputs.get('version_date')
+    try:
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', version_date):
+            raise ValueError
+        date.fromisoformat(version_date)
+    except (TypeError, ValueError):
+        raise ValueError('RJDM: нет даты обучения в формате ГГГГ-ММ-ДД.') from None
     return dict(format='rjdm', schema_version=1, id=model_id, name=text(inputs['name'], 'имя модели'),
-                model=info, classes=classes, superclasses=superclasses,
+                version_date=version_date, model=info, classes=classes, superclasses=superclasses,
                 weights=dict(file='weights.rknn', target_platform=job['platform'],
                              toolkit_version=version('rknn-toolkit2'), quantized=job['variant'] == 'int8'))
 
