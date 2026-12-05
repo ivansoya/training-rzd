@@ -51,8 +51,14 @@ def test_queue_duplicate_input_and_download(tmp_path, monkeypatch):
     params = dict(platform='rk3588', variant='fp')
     assert client.post('/export', json={**params, 'file': 'external.pt'}).status_code == 400
     assert client.post('/export', json={**params, 'variant': 'int8', 'samples': 1}).status_code == 400
+    for size in ({'width': 600}, {'height': 672}, {'width': 0}, {'height': '640'}, {'width': 320.0}):
+        assert client.post('/export', json={**params, **size}).status_code == 400
     job = client.post('/export', json=params).json['job']
+    assert (job['width'], job['height'], job['name']) == (640, 640, 'run-42-fp-rk3588-640x640.rknn')
+    assert json.loads((home / 'rknn' / job['id'] / 'input.json').read_text())['imgsz'] == [640, 640]
     assert client.post('/export', json=params).json['job'] == job
+    assert client.post('/export', json={**params, 'width': 640, 'height': 640}).json['job'] == job
+    assert client.post('/export', json={**params, 'height': 384}).status_code == 409
     assert client.get('/export').json['job'] == job
     assert client.get('/other').json['job'] is None
     assert client.post('/other-run', json=params).status_code == 409
@@ -78,12 +84,15 @@ def test_queue_duplicate_input_and_download(tmp_path, monkeypatch):
     db.execute = lambda _: []
     (home / 'data.yaml').write_text('names: {0: "Ёлка"}', encoding='utf-8')
     assert client.post('/export', json={**params, 'format': 'zip'}).status_code == 400
-    package = client.post('/export', json={**params, 'format': 'rjdm'}).json['job']
-    assert package['name'].endswith('.rjdm')
+    run.params = {'imgsz': 960}
+    rect = {**params, 'format': 'rjdm', 'width': 960, 'height': 544}
+    package = client.post('/export', json=rect).json['job']
+    assert package['name'] == 'run-42-fp-rk3588-960x544.rjdm'
     assert client.post('/export', json=params).status_code == 409
-    assert client.post('/export', json={**params, 'format': 'rjdm'}).json['job'] == package
+    assert client.post('/export', json=rect).json['job'] == package
     folder = home / 'rknn' / package['id']
     inputs = json.loads((folder / 'input.json').read_text(encoding='utf-8'))
+    assert inputs['imgsz'] == [544, 960]
     assert inputs['name'] == run.name and inputs['names'] == {'0': 'Ёлка'}
     assert inputs['version_date'] == '2026-12-04'
     (folder / 'model.rjdm').write_bytes(b'archive')

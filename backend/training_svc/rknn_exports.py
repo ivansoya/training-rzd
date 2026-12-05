@@ -94,6 +94,12 @@ def package_inputs(db, run, run_dir):
                 version_date=version_date)
 
 
+def train_size(run):
+    """Сторона входа обучения — верхняя граница входа при экспорте."""
+    imgsz = run.params.get('imgsz', 640)
+    return max(imgsz) if isinstance(imgsz, (list, tuple)) else int(imgsz)
+
+
 def handle(db, run, user, artifact=None):
     root = Path(config.run_dir(run.project_id, run.id)) / 'rknn'
     owner = str(user.id)
@@ -111,7 +117,7 @@ def handle(db, run, user, artifact=None):
         return jsonify(result)
 
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or set(body) - {'platform', 'variant', 'samples', 'format'}:
+    if not isinstance(body, dict) or set(body) - {'platform', 'variant', 'samples', 'format', 'width', 'height'}:
         return jsonify(error='Некорректные параметры экспорта.'), 400
     platform, variant = body.get('platform'), body.get('variant')
     output_format = body.get('format', 'rknn')
@@ -119,12 +125,17 @@ def handle(db, run, user, artifact=None):
         return jsonify(error='Выберите формат RJDM или RKNN.'), 400
     if platform not in ('rk3566', 'rk3588') or variant not in ('fp', 'int8'):
         return jsonify(error='Выберите платформу Rockchip и точность.'), 400
+    trained = train_size(run)
+    width, height = (body.get(side, trained // 32 * 32) for side in ('width', 'height'))
+    if any(type(side) is not int or side % 32 or not 32 <= side <= trained for side in (width, height)):
+        return jsonify(error=f'Ширина и высота входа — кратные 32, от 32 до {trained} px.'), 400
     db.refresh(user, with_for_update=True)
     db.refresh(run, with_for_update=True)
     folder, current = active_export(owner)
     if current:
         samples = body.get('samples') if variant == 'int8' else 0
-        if folder.parent == root and (current['platform'], current['variant'], current['samples'], current.get('format', 'rknn')) == (platform, variant, samples, output_format):
+        size = (current.get('width', trained // 32 * 32), current.get('height', trained // 32 * 32))
+        if folder.parent == root and (current['platform'], current['variant'], current['samples'], current.get('format', 'rknn'), *size) == (platform, variant, samples, output_format, width, height):
             return jsonify(job=current), 202
         return jsonify(error='У вас уже выполняется экспорт модели. Дождитесь его завершения.'), 409
     weights = Path(config.DATA_DIR) / (run.weights_path or '')
@@ -140,8 +151,10 @@ def handle(db, run, user, artifact=None):
     root.mkdir(exist_ok=True)
     jid = f'job-{time.time_ns()}-{uuid4().hex}'
     job = dict(id=jid, owner=owner, state='queued', stage='В очереди', platform=platform, variant=variant,
-               format=output_format, samples=len(frames), name=f'run-{run.number}-{variant}-{platform}.{output_format}')
-    inputs = dict(task=run.task, imgsz=run.params.get('imgsz', 640), frames=frames)
+               format=output_format, samples=len(frames), width=width, height=height,
+               name=f'run-{run.number}-{variant}-{platform}-{width}x{height}.{output_format}')
+    # ultralytics принимает (высота, ширина); вход RKNN фиксируется при экспорте
+    inputs = dict(task=run.task, imgsz=[height, width], frames=frames)
     if output_format == 'rjdm':
         try:
             inputs.update(package_inputs(db, run, root.parent))
