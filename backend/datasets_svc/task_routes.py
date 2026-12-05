@@ -382,16 +382,21 @@ def _light_list(db, tasks, user, role):
     names = {u.id: u.display_name for u in db.execute(select(User).where(User.id.in_(people))).scalars()} if people else {}
     sets = {t.target_dataset_id for t in tasks} - {None}
     datasets = dict(db.execute(select(Dataset.id, Dataset.name).where(Dataset.id.in_(sets))).all()) if sets else {}
-    moved, touched, boxed = {}, {}, {}
+    moved, touched, boxed, hid = {}, {}, {}, {}
     if ids:
         moved = dict(db.execute(
             select(TaskEvent.task_id, func.max(TaskEvent.created_at))
             .where(TaskEvent.task_id.in_(ids), TaskEvent.kind.in_(STATUS_EVENTS))
             .group_by(TaskEvent.task_id)
         ).all())
+        # Скрытие — не работа над таской: карточку вверх колонки не поднимает
         touched = dict(db.execute(
             select(TaskEvent.task_id, func.max(TaskEvent.created_at))
-            .where(TaskEvent.task_id.in_(ids)).group_by(TaskEvent.task_id)
+            .where(TaskEvent.task_id.in_(ids), TaskEvent.kind != "hidden").group_by(TaskEvent.task_id)
+        ).all())
+        hid = dict(db.execute(
+            select(TaskEvent.task_id, func.max(TaskEvent.created_at))
+            .where(TaskEvent.task_id.in_(ids), TaskEvent.kind == "hidden").group_by(TaskEvent.task_id)
         ).all())
         boxed = dict(db.execute(
             select(Image.task_id, func.max(Annotation.created_at))
@@ -443,6 +448,8 @@ def _light_list(db, tasks, user, role):
             "created_at": t.created_at.isoformat(),
             "created_by": names.get(t.created_by),
             "status_at": (moved.get(t.id) or t.created_at).isoformat(),
+            # Скрыта руками — до следующей смены состояния (решение 04.12.2026)
+            "hidden": hid[t.id].isoformat() if t.id in hid and hid[t.id] > (moved.get(t.id) or t.created_at) else None,
             "last_box_at": last_box.isoformat() if last_box else None,
             "last_at": last.isoformat(),
             "handover": (video_busy.current(video_busy.task_key(t.id)) or {}).get("job_id"),
@@ -949,6 +956,22 @@ def transfer_cut(task_id):
             shutil.rmtree(destination, ignore_errors=True)
         for video_id in slots:
             video_busy.release(video_id)
+        db.close()
+
+
+@bp.post("/api/tasks/<task_id>/hide")
+def hide_task(task_id):
+    """Убрать карточку в «Скрытые» своей колонки — для всех в проекте. Отдельного «показать» нет:
+    смена состояния возвращает таску на доску (решение 04.12.2026)."""
+    db, task, project, user, role, err = _resolve_task(task_id, "editor")
+    if err:
+        return err
+    try:
+        _log(db, task, user, "hidden")
+        db.commit()
+        _ping(db, task.id, task.project_id, user)
+        return jsonify({"ok": True})
+    finally:
         db.close()
 
 

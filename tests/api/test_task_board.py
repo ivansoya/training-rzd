@@ -39,6 +39,21 @@ def test_состояние_с_момента_перехода(api, project, tas
     assert res.json()["status_at"] >= detail["status_at"]
 
 
+def test_скрытая_руками_до_смены_состояния(api, project, task):
+    before = board(api, project)[task["id"]]
+    assert before["hidden"] is None
+    res = api.post(f"{BASE_URL}/api/tasks/{task['id']}/hide")
+    assert res.status_code == 200, res.text
+    card = board(api, project)[task["id"]]
+    assert card["hidden"] and card["hidden"] > card["status_at"]
+    # Скрытие — не работа над таской: место в колонке не меняет
+    assert card["last_at"] == before["last_at"]
+    # Смена состояния возвращает таску на доску
+    res = api.post(f"{BASE_URL}/api/tasks/{task['id']}/status", json={"status": "done"})
+    assert res.status_code == 200, res.text
+    assert board(api, project)[task["id"]]["hidden"] is None
+
+
 def test_пустая_таска_на_очереди_с_даты_создания(api, project):
     res = api.post(f"{BASE_URL}/api/projects/{project['code']}/tasks", json={"name": "пустая"})
     assert res.status_code in (200, 201), res.text

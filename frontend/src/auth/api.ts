@@ -907,6 +907,8 @@ export interface TaskLight extends Omit<TaskSummary, "counts" | "rights"> {
   last_at: string;
   /** Куда карточку можно перетащить — те же переходы, что у кнопок таски. */
   moves: TaskStatus[];
+  /** Когда скрыли руками; смена состояния скрытие снимает — тогда null. */
+  hidden?: string | null;
   /** Можно ли пополнять — «В таску ▾» в датасете. */
   fill?: boolean;
   /** Идущий по таске агент — значок на карточке; null — не идёт. */
@@ -1201,6 +1203,11 @@ export interface StatusResult {
 
 export async function setTaskStatus(id: string, status: TaskStatus): Promise<StatusResult> {
   return asJson(await post(`tasks/${id}/status`, { status }));
+}
+
+/** Убрать карточку в «Скрытые» своей колонки — для всех; вернёт её смена состояния. */
+export async function hideTask(id: string): Promise<void> {
+  await asJson(await post(`tasks/${id}/hide`, {}));
 }
 
 export async function transferTaskCut(id: string, name: string, videoIds: string[]): Promise<{ task_id: string }> {

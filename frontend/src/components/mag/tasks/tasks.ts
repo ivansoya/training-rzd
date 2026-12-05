@@ -192,17 +192,28 @@ export function sourceLine(s: TaskStats["sources"]): string[] {
   return parts.length ? parts : ["пустая"];
 }
 
-/** Колонки доски: свежее сверху; закрытые — по времени закрытия. */
-export function boardColumns(tasks: TaskLight[], query: string, mine: string | null) {
+/** Сданные и закрытые уходят в «Скрытые» своей колонки сами через две недели (решение 04.12.2026). */
+export const HIDE_AFTER = 14 * 24 * 3600_000;
+
+/** В «Скрытых»: скрыли руками (до смены состояния) или две недели в «Готово» / «Закрыто». */
+export const isHidden = (t: Pick<TaskLight, "status" | "status_at" | "hidden">, now = Date.now()) =>
+  !!t.hidden || ((t.status === "done" || t.status === "closed") && now - Date.parse(t.status_at) > HIDE_AFTER);
+
+/** Колонки доски: свежее сверху; закрытые — по времени закрытия. Скрытые — отдельно, в том же порядке. */
+export function boardColumns(tasks: TaskLight[], query: string, mine: string | null, now = Date.now()) {
   const q = query.trim().toLowerCase();
   const shown = tasks.filter((t) =>
     (!q || t.name.toLowerCase().includes(q)) && (!mine || isMine(t, mine)));
-  const cols = Object.fromEntries(BOARD.map((s) => [s, [] as TaskLight[]])) as Record<TaskStatus, TaskLight[]>;
-  for (const t of shown) cols[t.status].push(t);
+  const empty = () => Object.fromEntries(BOARD.map((s) => [s, [] as TaskLight[]])) as Record<TaskStatus, TaskLight[]>;
+  const cols = empty();
+  const hidden = empty();
+  for (const t of shown) (isHidden(t, now) ? hidden : cols)[t.status].push(t);
   for (const s of BOARD) {
-    cols[s].sort((a, b) => (s === "closed" ? b.status_at.localeCompare(a.status_at) : b.last_at.localeCompare(a.last_at)));
+    for (const col of [cols[s], hidden[s]]) {
+      col.sort((a, b) => (s === "closed" ? b.status_at.localeCompare(a.status_at) : b.last_at.localeCompare(a.last_at)));
+    }
   }
-  return { cols, shown: shown.length };
+  return { cols, hidden, shown: shown.length };
 }
 
 /** Сколько кадров ждёт решения во всех незакрытых тасках — по пришедшим счётчикам. */
@@ -210,12 +221,12 @@ export const waitingOf = (tasks: TaskLight[], stats: Record<string, TaskStats | 
   tasks.filter((t) => t.status !== "closed")
     .reduce((s, t) => s + (stats[t.id]?.counts.new ?? 0) + (stats[t.id]?.counts.skipped ?? 0), 0);
 
-/** В каком порядке доска спрашивает счётчики: мои → «В работе» → остальные по доске → закрытые.
+/** В каком порядке доска спрашивает счётчики: мои → «В работе» → остальные по доске → закрытые → скрытые.
  *  Внутри — как карточки стоят в колонках. */
-export function requestOrder(tasks: TaskLight[], me: string | null): string[] {
-  const { cols } = boardColumns(tasks, "", null);
-  const board = BOARD.flatMap((s) => cols[s]);
-  const rank = (t: TaskLight) => (t.status === "closed" ? 3 : isMine(t, me) ? 0 : t.status === "in_progress" ? 1 : 2);
+export function requestOrder(tasks: TaskLight[], me: string | null, now = Date.now()): string[] {
+  const { cols, hidden } = boardColumns(tasks, "", null, now);
+  const board = [...BOARD.flatMap((s) => cols[s]), ...BOARD.flatMap((s) => hidden[s])];
+  const rank = (t: TaskLight) => (isHidden(t, now) ? 4 : t.status === "closed" ? 3 : isMine(t, me) ? 0 : t.status === "in_progress" ? 1 : 2);
   return board.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t.id);
 }
 

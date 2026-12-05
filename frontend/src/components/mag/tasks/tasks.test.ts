@@ -15,6 +15,8 @@ const card = (id: string, status: string, o: Partial<TaskLight> = {}) => ({
   id, name: id, status, assignees: [], status_at: "2026-10-01T00:00:00Z", last_at: "2026-10-01T00:00:00Z", ...o,
 }) as TaskLight;
 const stats = (c: Partial<TaskCounts>) => ({ counts: counts(c) }) as TaskStats;
+/** «Сейчас» доски в тестах: карточкам по умолчанию день, до автоскрытия далеко. */
+const NOW = Date.parse("2026-10-02T00:00:00Z");
 
 describe("фильтры роликов на нарезку", () => {
   const videos = [
@@ -126,11 +128,30 @@ describe("доска", () => {
       card("new", "in_progress", { last_at: "2026-10-03T00:00:00Z" }),
       card("arch", "closed"),
     ];
-    const all = boardColumns(tasks, "", null);
+    const all = boardColumns(tasks, "", null, NOW);
     expect(all.cols.in_progress.map((t) => t.id)).toEqual(["new", "old"]);
     expect(all.cols.closed).toHaveLength(1);
-    expect(boardColumns(tasks, "", "me").shown).toBe(1);
-    expect(boardColumns(tasks, "ARC", null).cols.closed).toHaveLength(1);
+    expect(boardColumns(tasks, "", "me", NOW).shown).toBe(1);
+    expect(boardColumns(tasks, "ARC", null, NOW).cols.closed).toHaveLength(1);
+  });
+
+  it("«Готово» и «Закрыто» старше двух недель — в скрытых, остальные колонки — только руками", () => {
+    const later = Date.parse("2026-10-16T00:00:00Z");
+    const tasks = [
+      card("done-old", "done"),
+      card("done-new", "done", { status_at: "2026-10-10T00:00:00Z" }),
+      card("arch", "closed"),
+      card("work", "in_progress"),
+      card("work-hid", "in_progress", { hidden: "2026-10-02T00:00:00Z" }),
+    ];
+    const { cols, hidden, shown } = boardColumns(tasks, "", null, later);
+    expect(cols.done.map((t) => t.id)).toEqual(["done-new"]);
+    expect(hidden.done.map((t) => t.id)).toEqual(["done-old"]);
+    expect(hidden.closed.map((t) => t.id)).toEqual(["arch"]);
+    expect(cols.in_progress.map((t) => t.id)).toEqual(["work"]);
+    expect(hidden.in_progress.map((t) => t.id)).toEqual(["work-hid"]);
+    // Поиск и «мои» видят и скрытые
+    expect(shown).toBe(5);
   });
 
   it("исполнители строкой, пустой состав — ничья", () => {
@@ -154,7 +175,10 @@ describe("доска", () => {
       card("q-mine", "queued", { assignees: [me], last_at: "2026-09-01T00:00:00Z" }),
       card("upd", "updating"),
     ];
-    expect(requestOrder(tasks, "me")).toEqual(["q-mine", "d-mine", "w1", "q1", "upd", "arch"]);
+    expect(requestOrder(tasks, "me", NOW)).toEqual(["q-mine", "d-mine", "w1", "q1", "upd", "arch"]);
+    // Скрытые — последними, даже мои
+    const hid = [...tasks, card("h-mine", "queued", { assignees: [me], hidden: "2026-10-02T00:00:00Z" })];
+    expect(requestOrder(hid, "me", NOW).slice(-1)).toEqual(["h-mine"]);
   });
 
   it("строка источников", () => {

@@ -146,6 +146,8 @@ export function describeTaskEvent(kind: string, payload: Record<string, unknown>
       );
     case "status":
       return <>Состояние: <b>{STATUS_WORD[String(p.status)] ?? p.status}</b>{p.joined ? <>, исполнитель — <b>{p.joined}</b></> : null}</>;
+    case "hidden":
+      return <>Скрыта с доски до смены состояния</>;
     case "agent_accepted":
       return <>Приняты рамки агента на <b>{count(n("count"), "кадре", "кадрах", "кадрах")}</b></>;
     case "run_created":

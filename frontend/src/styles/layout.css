@@ -551,6 +551,20 @@ a.pcard:hover { border-color: var(--input); }
   color: var(--faint); font-size: 12.5px; transition: color .15s, border-color .15s;
 }
 .tb-more:hover { color: var(--fg); border-color: var(--muted-fg); }
+/* «Скрытые» колонки (04.12.2026): свёрнуты внизу, раскрытые карточки приглушены */
+.tb-hid { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.tb-card.hid { opacity: .7; }
+.tb-card.hid:hover { opacity: 1; }
+/* Скрыть — поверх угла карточки, только при наведении и с клавиатуры: место у названия не занимает */
+.tb-card { position: relative; }
+.tb-hide {
+  position: absolute; top: 9px; right: 9px; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--card); color: var(--muted-fg); cursor: pointer;
+  opacity: 0; transition: opacity .15s, color .15s;
+}
+.tb-card:hover .tb-hide, .tb-hide:focus-visible { opacity: 1; }
+.tb-hide:hover { color: var(--fg); }
+@media (hover: none) { .tb-hide { opacity: 1; } }
 /* Перетаскивание: куда можно — пунктир и подсказка, под курсором — рамка, куда нельзя — приглушено */
 .tb-col { transition: opacity .2s, box-shadow .2s, background .2s; }
 .tb.dragging .tb-col.no { opacity: .45; }

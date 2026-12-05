@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { getTaskStats, setTaskStatus } from "../../../auth/api";
+import { getTaskStats, hideTask, setTaskStatus } from "../../../auth/api";
 import type { TaskLight, TaskStats, TaskStatus } from "../../../auth/api";
 import { cacheTime } from "../../../api/cache";
 import { pollJob } from "../../../api/jobs";
@@ -46,6 +46,8 @@ export default function TaskBoard() {
   const [query, setQuery] = useState("");
   const [who, setWho] = useState<"all" | "mine">("all");
   const [allClosed, setAllClosed] = useState(false);
+  // В каких колонках раскрыты «Скрытые»
+  const [opened, setOpened] = useState<Partial<Record<TaskStatus, boolean>>>({});
   const [creating, setCreating] = useState(false);
   // Куда тащить можно — переходы этой карточки, их считает сервер
   const [drag, setDrag] = useState<{ id: string; from: TaskStatus; moves: TaskStatus[] } | null>(null);
@@ -54,7 +56,7 @@ export default function TaskBoard() {
   const [confirm, confirmNode] = useConfirm();
 
   const list = tasks ?? [];
-  const { cols, shown } = boardColumns(list, query, who === "mine" ? me.user.id : null);
+  const { cols, hidden, shown } = boardColumns(list, query, who === "mine" ? me.user.id : null);
   const working = list.filter((t) => t.status === "in_progress").length;
   // Ждут решения — по пришедшим счётчикам; пока идут, рядом «обновляется»
   const busy = board.listing || list.some((t) => fresh[t.id] !== "ok");
@@ -98,7 +100,7 @@ export default function TaskBoard() {
     }
     // Карточка переезжает сразу; ответ сервера её поправит или вернёт
     const now = new Date().toISOString();
-    board.patch(t.id, { status: to, status_at: now, last_at: now });
+    board.patch(t.id, { status: to, status_at: now, last_at: now, hidden: null });
     setLanded(t.id);
     try {
       const res = await setTaskStatus(t.id, to);
@@ -117,6 +119,26 @@ export default function TaskBoard() {
     }
     await board.refresh([t.id]);
   }
+
+  /** В «Скрытые» своей колонки — для всех; вернёт смена состояния. */
+  async function hide(t: TaskLight) {
+    board.patch(t.id, { hidden: new Date().toISOString() });
+    try {
+      await hideTask(t.id);
+      setNotice(`«${t.name}» в скрытых — на доску вернётся при смене состояния.`);
+    } catch (e) {
+      setError(`«${t.name}»: ${(e as Error).message}`);
+    }
+    await board.refresh([]);
+  }
+
+  const card = (t: TaskLight, hid: boolean) => (
+    <TaskCard key={t.id} t={t} s={stats[t.id]} fresh={fresh[t.id]} at={at} code={code}
+      onUpload={board.refresh} hid={hid} onHide={canCreate && !hid ? () => void hide(t) : undefined}
+      dragged={drag?.id === t.id} landed={landed === t.id}
+      onDragStart={() => requestAnimationFrame(() => setDrag({ id: t.id, from: t.status, moves: t.moves }))}
+      onDragEnd={endDrag} />
+  );
 
   const colProps = (s: TaskStatus) => ({
     onDragOver: (e: DragEvent) => {
@@ -163,18 +185,21 @@ export default function TaskBoard() {
                   <Dot color={STATUS[s].tone} />{STATUS[s].label}<span className="ui-count">{cols[s].length}</span>
                 </div>
                 {can && <div className="tb-drop"><Icon name="forward" size={14} />{DROP[s]}</div>}
-                {items.map((t) => (
-                  <TaskCard key={t.id} t={t} s={stats[t.id]} fresh={fresh[t.id]} at={at} code={code}
-                    onUpload={board.refresh}
-                    dragged={drag?.id === t.id} landed={landed === t.id}
-                    onDragStart={() => requestAnimationFrame(() => setDrag({ id: t.id, from: t.status, moves: t.moves }))}
-                    onDragEnd={endDrag} />
-                ))}
+                {items.map((t) => card(t, false))}
                 {s === "closed" && cols[s].length > CLOSED_SHOWN && (
                   <button type="button" className="tb-more" onClick={() => setAllClosed((v) => !v)}>
                     {allClosed ? "Свернуть" : `Ещё ${cols[s].length - CLOSED_SHOWN}`}
                   </button>
                 )}
+                {hidden[s].length > 0 && (
+                  <button type="button" className="tb-more tb-hid" aria-expanded={!!opened[s]}
+                    title={s === "done" || s === "closed" ? "Скрытые руками и старше двух недель" : "Скрытые руками"}
+                    onClick={() => setOpened((o) => ({ ...o, [s]: !o[s] }))}>
+                    <Icon name="eyeoff" size={14} />Скрытые<span className="ui-count">{hidden[s].length}</span>
+                    <Icon name={opened[s] ? "chevU" : "chevD"} size={14} />
+                  </button>
+                )}
+                {opened[s] && hidden[s].map((t) => card(t, true))}
               </section>
             );
           })}
@@ -190,7 +215,7 @@ export default function TaskBoard() {
   );
 }
 
-function TaskCard({ t, s, fresh, at, code, dragged, landed, onDragStart, onDragEnd, onUpload }: {
+function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, onDragEnd, onUpload, onHide }: {
   t: TaskLight;
   s: TaskStats | undefined;
   fresh: Fresh | undefined;
@@ -198,9 +223,13 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, onDragStart, onDragE
   code: string;
   dragged: boolean;
   landed: boolean;
+  /** Лежит в «Скрытых» — приглушена. */
+  hid: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
   onUpload: (ids: string[]) => Promise<void>;
+  /** Нет — скрыть нельзя (нет прав или уже скрыта). */
+  onHide?: () => void;
 }) {
   const upload = useUpload(t.id);
   const uploaded = upload?.landed ?? 0;
@@ -225,13 +254,21 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, onDragStart, onDragE
   const v = look(s, fresh, at);
   // Переливается только карточка, чей запрос в пути; ждущие — неподвижная заготовка
   const zone = cx("tb-zone", v.stale && "stale", v.loading && "ui-shim", !v.has && !v.loading && "wait");
-  const cls = cx("ui-card tb-card", movable && "movable", dragged && "dragged", landed && "landed");
+  const cls = cx("ui-card tb-card", movable && "movable", dragged && "dragged", landed && "landed", hid && "hid");
   const face = s ? cardLook(t.status, s) : null;
   // Идущий агент — первым значком (решение 29.10.2026); не влезло в ряд — переносится, а не режется
   const badges = [...(t.agent ? agentBadges(t.agent) : []), ...questionBadge(t.questions), ...(face?.badges ?? [])];
+  // Кнопка внутри ссылки: клик не должен открывать таску
+  const hideBtn = onHide && (
+    <button type="button" className="tb-hide" title="Скрыть — вернётся при смене состояния" aria-label={`Скрыть «${t.name}»`}
+      draggable={false} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onHide(); }}>
+      <Icon name="eyeoff" size={14} />
+    </button>
+  );
   if (t.status === "closed") {
     return (
       <Link to={to} className={cx(cls, "closed")} draggable={false}>
+        {hideBtn}
         <b className="tb-name">{t.name}</b>
         <span className={cx(zone, "one")}>
           {face ? (
@@ -243,6 +280,7 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, onDragStart, onDragE
   }
   return (
     <Link to={to} className={cls} {...dragProps}>
+      {hideBtn}
       <div className="tb-card-h">
         <b className="tb-name">{t.name}</b>
         {t.assignees.length > 0 && <Avatars names={t.assignees.map((p) => p.display_name)} max={3} />}
