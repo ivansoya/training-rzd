@@ -1487,6 +1487,40 @@ class ImageEmbedding(Base):
     vector: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
     # Длина вектора ДО нормализации: по ней видно пустые и вырожденные кадры.
     norm: Mapped[float] = mapped_column(sa.Float, nullable=False)
+    # Группа похожих кадров. Ставится один раз и больше не меняется — на этом
+    # держится стабильность умного деления (см. ``EmbeddingGroup``).
+    group_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid, sa.ForeignKey("embedding_groups.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class EmbeddingGroup(Base):
+    """Группа похожих кадров проекта — постоянная.
+
+    Раньше группы считались заново на каждый набор, и с каждым новым кадром
+    менялись все разом: проверка двух наборов одного проекта не имела ничего
+    общего, и метрики их обучений сравнивать было нельзя. Теперь кадр
+    получает группу один раз: подсаживается к ближайшему центру проекта или,
+    если похожих нет, открывает новую.
+
+    Центр не двигается, когда в группу подсаживаются новые кадры: сдвинутый
+    центр через месяц притягивал бы уже другие кадры, и «та же группа» значила
+    бы разное в разные дни.
+    """
+
+    __tablename__ = "embedding_groups"
+    __table_args__ = (sa.Index("ix_emb_groups_project", "project_id", "model"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=_uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        sa.Uuid, sa.ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    model: Mapped[str] = mapped_column(sa.String(48), nullable=False)
+    # Единичный вектор, float16 — как ``ImageEmbedding.vector``.
+    center: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, default=utcnow
     )

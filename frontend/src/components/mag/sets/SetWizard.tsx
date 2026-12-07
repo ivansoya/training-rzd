@@ -27,7 +27,7 @@ const STEPS = ["Данные", "Деление", "Аугментации", "Им
 
 const MODES: { key: SplitMode; title: string; hint: string }[] = [
   { key: "balanced", title: "С учётом классов", hint: "Каждый класс делится в заданной доле — редкий класс не уедет целиком в одну половину." },
-  { key: "smart", title: "Умное", hint: "Похожие кадры (соседние в ролике) не разъезжаются по половинам. Нужны признаки кадров." },
+  { key: "smart", title: "Умное", hint: "Похожие кадры (соседние в ролике) не разъезжаются по половинам. Группы постоянные: новые кадры подсаживаются к своим, и с тем же зерном и долей проверка старых кадров не меняется. Нужны признаки кадров." },
   { key: "random", title: "Случайно", hint: "Жребий по кадрам. Быстро, но редкий класс может целиком уехать в одну половину." },
   { key: "manual", title: "Как размечено", hint: "Половину задаёт сам кадр. Кадры без половины уйдут в train." },
 ];
@@ -123,6 +123,8 @@ export default function SetWizard() {
   const spec = useMemo(() => ({
     datasets, dataset_parts: parts, classes: picked, ann_type: kind, split_mode: mode, val_ratio: ratio, seed, feeds,
   }), [datasets, parts, picked, kind, mode, ratio, seed, feeds]);
+  // Набор по образцу: предпросмотр сверяет деление с образцом, сборке это не нужно
+  const ask = useMemo(() => (from ? { ...spec, compare_to: from } : spec), [spec, from]);
 
   // Предпросмотр на каждое изменение — тем же кодом, которым потом соберётся набор
   useEffect(() => {
@@ -135,28 +137,28 @@ export default function SetWizard() {
     // «Считаю» сразу, до паузы: иначе сдвинутый ползунок триста миллисекунд показывал старое деление
     setComputing(true);
     const timer = window.setTimeout(() => {
-      setsApi.preview(code, spec)
+      setsApi.preview(code, ask)
         .then((got) => alive && setPreview(got))
         .catch((e) => alive && setError((e as Error).message))
         .finally(() => alive && setComputing(false));
     }, 300);
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [code, spec, datasets.length, picked.length]);
+  }, [code, ask, datasets.length, picked.length]);
 
   // Пока признаки считаются, предпросмотр перечитывается сам
   const embedJob = preview?.embeddings?.job?.id ?? null;
   useEffect(() => {
     if (!code || !embedJob) return;
-    const t = window.setInterval(() => { setsApi.preview(code, spec).then(setPreview).catch(() => undefined); }, 2000);
+    const t = window.setInterval(() => { setsApi.preview(code, ask).then(setPreview).catch(() => undefined); }, 2000);
     return () => window.clearInterval(t);
-  }, [code, spec, embedJob]);
+  }, [code, ask, embedJob]);
 
   const embed = async () => {
     setError(null);
     try {
       // force: человек нажал сам, причину прошлого отказа он видел
       await setsApi.startEmbed(code, { ...spec, force: true });
-      setPreview(await setsApi.preview(code, spec));
+      setPreview(await setsApi.preview(code, ask));
     } catch (e) {
       setError((e as Error).message);
     }

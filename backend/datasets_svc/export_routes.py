@@ -92,7 +92,7 @@ def _embeddings(db, project, picked, sel):
             "at": failed.finished_at.isoformat() if failed.finished_at else None,
         } if failed is not None and missing else None,
     }
-    clusters = similarity.clusters_for(db, ids, sel.get("seed", 0)) if not missing else None
+    clusters = similarity.groups_for(db, project.id, ids) if not missing else None
     return state, clusters
 
 

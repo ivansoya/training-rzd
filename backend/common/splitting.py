@@ -10,7 +10,7 @@
 это по метрикам нельзя — они просто окажутся неправдоподобно хорошими.
 """
 import hashlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 # Сплиты, которые считаются проставленными. Всё остальное («other» у кадров из
 # тасок) раскидывает деление.
@@ -50,79 +50,54 @@ def by_groups(rows, group_of, ratio, seed):
     return out
 
 
-def penalty(val_counts, val_n, targets, target_n, weights, lam):
-    p = 0.0
-    for cid, want in targets.items():
-        d = val_counts.get(cid, 0) - want
-        p += weights[cid] * d * d
-    d = val_n - target_n
-    return p + lam * d * d
+def share(key, seed=0):
+    """Отпечаток как число от 0 до 1: место группы на шкале доли проверки."""
+    return int(bucket_key(key, seed)[:15], 16) / 16 ** 15
 
 
-def by_clusters(rows, cluster_of, classes_of, ratio):
+def by_clusters(rows, cluster_of, ratio, seed):
     """Умное деление: группа похожих кадров едет целиком в одну сторону.
 
     В этом весь смысл: соседние кадры одного перегона не должны оказаться по
     разные стороны, иначе проверка мерит запоминание, а не обобщение.
 
-    Порядок обхода не случаен — первыми идут группы с самым редким классом
-    проекта. Иначе редкий класс достанется тому, кто попросит последним, а
-    попросит последним тот, у кого групп больше.
+    Сторону группы решает только её отпечаток: в проверку, если он меньше
+    доли. Ни размер группы, ни классы, ни соседи на это не влияют — поэтому
+    кадры, подсевшие в старые группы, и новые группы не двигают старых, а
+    бо́льшая доля только добавляет группы в проверку. До 01.12.2026 группы
+    подбирались жадно под баланс классов, и любая прибавка кадров
+    перекраивала проверку целиком: сравнивать обучения было не на чем.
+    Цена — доля держится приблизительно, а редкий класс может уйти в
+    обучение целиком; об этом скажут предупреждения.
     """
-    groups = defaultdict(list)
-    for img in rows:
-        groups[cluster_of.get(img.id, "~")].append(img)
+    return {
+        img.id: "val" if share(cluster_of[img.id], seed) < ratio else "train"
+        for img in rows
+    }
 
-    total = Counter()
-    for img in rows:
-        for cid in classes_of.get(img.id, ()):  # noqa: SIM118
-            total[cid] += 1
-    if not total:
-        # Ни одного размеченного класса — делить не по чему, кроме размера.
-        keys = sorted(groups)
-        out, val_n, target_n = {}, 0, int(round(len(rows) * ratio))
-        for key in keys:
-            side = "val" if val_n < target_n else "train"
-            if side == "val":
-                val_n += len(groups[key])
-            for img in groups[key]:
-                out[img.id] = side
-        return out
 
-    weights = {cid: 1.0 / max(1, n) for cid, n in total.items()}
-    targets = {cid: n * ratio for cid, n in total.items()}
-    target_n = len(rows) * ratio
-    lam = 1.0 / max(1, len(rows))
-
-    rarest = min(total, key=lambda c: (total[c], str(c)))
-
-    def has_rarest(key):
-        return any(rarest in classes_of.get(i.id, ()) for i in groups[key])
-
-    order = sorted(
-        groups, key=lambda k: (not has_rarest(k), -len(groups[k]), str(k))
-    )
-
-    out = {}
-    val_counts, val_n = Counter(), 0
-    for key in order:
-        bunch = groups[key]
-        add = Counter()
-        for img in bunch:
-            for cid in classes_of.get(img.id, ()):
-                add[cid] += 1
-        stay = penalty(val_counts, val_n, targets, target_n, weights, lam)
-        moved = Counter(val_counts)
-        moved.update(add)
-        go = penalty(
-            moved, val_n + len(bunch), targets, target_n, weights, lam
+def group_warnings(placed, cluster_of, ratio):
+    """Пустая половина и заметный промах доли — до сборки, а не по метрикам."""
+    if not placed:
+        return []
+    sides = defaultdict(set)
+    for ident, part in placed.items():
+        sides[part].add(cluster_of[ident])
+    total = len(sides["train"]) + len(sides["val"])
+    out = []
+    for part, name in (("val", "проверку"), ("train", "обучение")):
+        if not sides[part]:
+            out.append(
+                f"В {name} не попала ни одна группа похожих кадров "
+                f"(групп всего {total}). Измените долю проверки или нажмите "
+                "«Перемешать по-другому»."
+            )
+    got = sum(1 for part in placed.values() if part == "val") / len(placed)
+    if sides["val"] and sides["train"] and abs(got - ratio) >= 0.05:
+        out.append(
+            f"Группы едут целиком, поэтому в проверке {round(got * 100)} % "
+            f"кадров вместо {round(ratio * 100)} %."
         )
-        side = "val" if go < stay else "train"
-        if side == "val":
-            val_counts = moved
-            val_n += len(bunch)
-        for img in bunch:
-            out[img.id] = side
     return out
 
 

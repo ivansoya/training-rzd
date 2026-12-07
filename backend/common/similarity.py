@@ -10,12 +10,16 @@
 близость сводится к скалярному произведению, потому что вектора нормированы,
 а матрица считается кусками — держать N×N в памяти нельзя даже на десяти
 тысячах кадров.
+
+Группы постоянные (с 01.12.2026): кадр получает группу один раз и хранит её
+рядом с вектором. Раньше k-means шёл заново на каждый набор, и с каждым новым
+кадром группы — а с ними и проверка — менялись целиком.
 """
 import os
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from common.models import ImageEmbedding
+from common.models import EmbeddingGroup, ImageEmbedding, Project
 
 MODEL = os.environ.get("EMBED_MODEL", "dinov2_vits14")
 DIM = int(os.environ.get("EMBED_DIM", "384"))
@@ -29,6 +33,12 @@ BATCH = 4096
 ITERATIONS = 15
 # Сколько кадров берём в подвыборку для начальной расстановки центров.
 SEED_SAMPLE = 20000
+# Косинус к центру группы, с которого новый кадр садится в неё. Ниже — кадр
+# никому не сосед и вместе с такими же открывает новую группу. Слишком низкий
+# порог сваливает непохожее в старые группы, слишком высокий плодит новые.
+JOIN = float(os.environ.get("EMBED_JOIN", "0.8"))
+# Зерно k-means для новых групп. Постоянное: группы — свойство кадров проекта.
+GROUP_SEED = 0
 
 
 def missing_for(db, image_ids, model=MODEL):
@@ -53,11 +63,13 @@ def load_vectors(db, image_ids, model=MODEL):
 
     if not image_ids:
         return [], None
+    # По номеру кадра: k-means берёт центры по номерам строк, и порядок,
+    # который база выбрала сама, давал бы разные группы на тех же кадрах.
     rows = db.execute(
         select(ImageEmbedding).where(
             ImageEmbedding.image_id.in_(image_ids),
             ImageEmbedding.model == model,
-        )
+        ).order_by(ImageEmbedding.image_id)
     ).scalars().all()
     if not rows:
         return [], None
@@ -97,14 +109,14 @@ def _kmeanspp(matrix, k, rng):
     return np.stack(centers)
 
 
-def cluster(matrix, seed, target=TARGET_GROUP_SIZE):
+def cluster(matrix, seed, target=TARGET_GROUP_SIZE, least=MIN_CLUSTERS):
     """Номер группы для каждой строки матрицы."""
     import numpy as np
 
     n = matrix.shape[0]
     if n == 0:
         return np.zeros(0, dtype=np.int32)
-    k = max(MIN_CLUSTERS, min(MAX_CLUSTERS, int(round(n / max(1, target)))))
+    k = max(least, min(MAX_CLUSTERS, int(round(n / max(1, target)))))
     k = min(k, n)
     rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
 
@@ -136,45 +148,121 @@ def cluster(matrix, seed, target=TARGET_GROUP_SIZE):
     return out
 
 
-# Готовые раскладки по отпечатку выбора. Предпросмотр мастера считается на
-# каждое движение ползунка, а k-means на десяти тысячах кадров стоит две
-# секунды: без кэша каждый шаг доли проверки — это две секунды тишины.
-# Ключ — кадры и зерно; доля проверки на раскладку не влияет. Записей
-# несколько, не больше: один мастер — один набор кадров.
-_CACHE = {}
-_CACHE_LIMIT = 8
+def _unit(blob):
+    import numpy as np
+
+    vec = np.frombuffer(blob, dtype=np.float16).astype(np.float32)
+    norm = np.linalg.norm(vec)
+    return vec / norm if norm > 0 else vec
 
 
-def cache_key(image_ids, seed, model=MODEL):
-    import hashlib
+def place(matrix, centers, join=JOIN):
+    """Куда подсаживать кадры: номер ближайшего центра или -1, если ни один
+    центр не похож настолько, чтобы кадр считался его соседом."""
+    import numpy as np
 
-    digest = hashlib.sha1()
-    for ident in sorted(str(i) for i in image_ids):
-        digest.update(ident.encode())
-    return (digest.hexdigest(), int(seed), model)
+    n = matrix.shape[0]
+    out = np.full(n, -1, dtype=np.int64)
+    if centers is None or not len(centers):
+        return out
+    for start in range(0, n, BATCH):
+        sims = matrix[start:start + BATCH] @ centers.T
+        best = np.argmax(sims, axis=1)
+        top = sims[np.arange(sims.shape[0]), best]
+        out[start:start + sims.shape[0]] = np.where(top >= join, best, -1)
+    return out
 
 
-def clusters_for(db, image_ids, seed, model=MODEL):
-    """{номер кадра: имя группы}. Пусто — векторов ещё нет.
+def groups_for(db, project_id, image_ids, model=MODEL):
+    """{номер кадра: группа}. Без вектора кадра в ответе нет.
 
-    Пусто здесь не ошибка: деление честно скажет, что поделило обычным
-    способом, и человек решит, ждать ему или нет.
+    Группа ставится кадру один раз и больше не меняется. Новый кадр
+    подсаживается к ближайшему центру проекта; те, кому подсесть некуда,
+    делятся k-means между собой и открывают новые группы. Поэтому прибавка
+    кадров не трогает групп старых, а значит и их половину.
     """
-    key = cache_key(image_ids, seed, model)
-    hit = _CACHE.get(key)
-    if hit is not None:
-        return dict(hit)
-    ids, matrix = load_vectors(db, image_ids, model)
-    if matrix is None or len(ids) < MIN_CLUSTERS:
+    if not image_ids:
         return {}
-    labels = cluster(matrix, seed)
-    out = {ident: f"к{int(label)}" for ident, label in zip(ids, labels)}
-    if len(ids) == len(set(image_ids)):
-        # Кэшируем только полную раскладку: неполная (часть векторов ещё
-        # считается) через минуту станет другой.
-        if len(_CACHE) >= _CACHE_LIMIT:
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = dict(out)
+    have = _grouped(db, image_ids, model)
+    if any(g is None for g in have.values()):
+        # Две вкладки мастера разом открыли бы две разные группы одним и тем
+        # же кадрам. Под замком проекта второй увидит, что первый уже успел.
+        db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
+        have = _grouped(db, image_ids, model)
+        fresh = [i for i, g in have.items() if g is None]
+        if fresh:
+            have.update(_settle(db, project_id, fresh, model))
+        db.commit()
+    return {ident: str(group) for ident, group in have.items()}
+
+
+def _grouped(db, image_ids, model):
+    """{кадр: группа или None} для кадров, у которых вектор уже есть."""
+    rows = db.execute(
+        select(ImageEmbedding.image_id, ImageEmbedding.group_id).where(
+            ImageEmbedding.image_id.in_(image_ids),
+            ImageEmbedding.model == model,
+        )
+    ).all()
+    return {r.image_id: r.group_id for r in rows}
+
+
+def _settle(db, project_id, image_ids, model):
+    """Раздать группы кадрам, у которых их ещё нет."""
+    import uuid
+
+    import numpy as np
+
+    ids, matrix = load_vectors(db, image_ids, model)
+    if matrix is None:
+        return {}
+    groups = db.execute(
+        select(EmbeddingGroup).where(
+            EmbeddingGroup.project_id == project_id,
+            EmbeddingGroup.model == model,
+        ).order_by(EmbeddingGroup.created_at, EmbeddingGroup.id)
+    ).scalars().all()
+    centers = np.stack([_unit(g.center) for g in groups]) if groups else None
+    near = place(matrix, centers)
+
+    out = {}
+    for row, hit in enumerate(near):
+        if hit >= 0:
+            out[ids[row]] = groups[int(hit)].id
+
+    alone = [row for row, hit in enumerate(near) if hit < 0]
+    if alone:
+        # Зерно постоянное: группы принадлежат проекту, а не набору, и зерно
+        # набора меняет только сторону группы, но не её состав.
+        #
+        # Не меньше восьми групп — только при первом счёте проекта. Порцию
+        # новых кадров (часто это один новый ролик) дробить незачем: соседние
+        # кадры, разнесённые по разным группам, могли бы разъехаться по
+        # половинам. Слить непохожее безвредно, разрезать похожее — нет.
+        labels = cluster(matrix[alone], GROUP_SEED, least=1 if groups else MIN_CLUSTERS)
+        for label in sorted(set(int(x) for x in labels)):
+            members = [alone[k] for k in range(len(alone)) if labels[k] == label]
+            mid = matrix[members].mean(axis=0)
+            norm = np.linalg.norm(mid)
+            group = EmbeddingGroup(
+                id=uuid.uuid4(), project_id=project_id, model=model,
+                center=(mid / norm if norm > 0 else mid).astype(np.float16).tobytes(),
+            )
+            db.add(group)
+            for row in members:
+                out[ids[row]] = group.id
+        db.flush()
+
+    by_group = {}
+    for ident, group in out.items():
+        by_group.setdefault(group, []).append(ident)
+    for group, members in by_group.items():
+        db.execute(
+            update(ImageEmbedding).where(
+                ImageEmbedding.image_id.in_(members),
+                ImageEmbedding.model == model,
+            ).values(group_id=group)
+        )
     return out
 
 

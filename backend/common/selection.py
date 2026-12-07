@@ -22,7 +22,7 @@ from sqlalchemy import select
 from common import polygon as polylib
 from common.splitting import (  # noqa: F401 — coverage_warnings нужен соседям
     FIXED_SPLITS, bucket_key, by_clusters, by_groups, coverage_warnings,
-    pinned_split, pinned_warnings,
+    group_warnings, pinned_split, pinned_warnings,
 )
 from common import tags as taglib
 from common.models import Annotation, Image, LabelClass
@@ -382,12 +382,16 @@ def _divide(selection, sel, rows, *, cluster_of=None):
                 f"Кадров без признаков: {len(missing)}. Они поделены обычным "
                 "способом — умное деление на них не распространяется."
             )
-        placed = by_clusters(rows, cluster_of, selection.classes_of, ratio)
+        grouped = [img for img in rows if img.id in cluster_of]
+        placed = by_clusters(grouped, cluster_of, ratio, seed)
+        warnings.extend(group_warnings(placed, cluster_of, ratio))
         if missing:
             placed.update(by_groups(
                 missing, selection.rarest_of, ratio, seed
             ))
-        return placed, ratio, warnings
+        # Группами долю точно не выдержать: отдаём ту, что вышла.
+        val = sum(1 for part in placed.values() if part == "val")
+        return placed, round(val / len(placed), 4), warnings
 
     # balanced — то, что делает выгрузка проекта с самого начала.
     return by_groups(rows, selection.rarest_of, ratio, seed), ratio, warnings

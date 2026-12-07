@@ -22,7 +22,7 @@ from common.auth import current_user, has_role, may_manage, project_by_code, rol
 from common.db import SessionLocal
 from common.models import (
     GRAPH_KINDS, AgentExamples, AgentRun, AgentWeights, AugGraph, AugGraphUse, AugGraphVersion,
-    DataprepJob, Project, ProjectAugGraph, TrainRun, TrainSet, TrainSetFeed, User,
+    DataprepJob, Project, ProjectAugGraph, TrainRun, TrainSet, TrainSetFeed, TrainSetSplit, User,
     utcnow,
 )
 from common.web import json_body, str_field
@@ -1078,6 +1078,34 @@ def _kinds(picked):
     return out
 
 
+def _drift(db, project, raw, split_of):
+    """Набор «по образцу»: сколько общих с образцом кадров сменили половину.
+
+    Метрики двух обучений сравнимы, только если проверка у них одна. Набор по
+    образцу собирают как раз чтобы сравнить — и узнать, что сравнивать не с
+    чем, человек должен до сборки, а не по таблице обучений.
+    """
+    try:
+        base = db.get(TrainSet, uuid.UUID(str(raw))) if raw else None
+    except ValueError:
+        return []
+    if base is None or base.project_id != project.id:
+        return []
+    rows = db.execute(
+        select(TrainSetSplit.image_id, TrainSetSplit.split)
+        .where(TrainSetSplit.set_id == base.id)
+    ).all()
+    common = [r for r in rows if r.image_id in split_of]
+    moved = sum(1 for r in common if split_of[r.image_id] != r.split)
+    if not moved:
+        return []
+    return [
+        f"Деление расходится с набором «{base.name}»: {moved} из {len(common)} "
+        "общих кадров сменили половину. Метрики обучений на этих наборах "
+        "напрямую не сравнить."
+    ]
+
+
 @bp.post("/api/projects/<code>/trainsets/preview")
 def preview_set(code):
     """Что получится при текущем выборе. Считается на каждое изменение."""
@@ -1112,9 +1140,7 @@ def preview_set(code):
                 } if failed is not None and missing else None,
             }
             if not missing:
-                cluster_of = similarity.clusters_for(
-                    db, ids, sel.get("seed", 0)
-                )
+                cluster_of = similarity.groups_for(db, project.id, ids)
 
         split_of, ratio, warnings = sel_lib.assign(
             picked, sel, cluster_of=cluster_of
@@ -1155,6 +1181,7 @@ def preview_set(code):
              for i, c in enumerate(picked.classes)],
             mode=sel["split_mode"],
         ))
+        warnings.extend(_drift(db, project, data.get("compare_to"), split_of))
 
         # Строки сборки: сколько кадров возьмёт каждая и во сколько образцов
         # превратит. Без этих чисел кнопка «Собрать» обещает вслепую — а

@@ -195,7 +195,8 @@ export interface SetSizes {
 export const setSizes = (code: string, id: string) =>
   get<SetSizes>(`projects/${code}/trainsets/${id}/sizes`);
 
-export const preview = (code: string, spec: Partial<SetSpec>) =>
+/** `compare_to` — набор-образец: сервер скажет, сколько общих кадров сменили половину. */
+export const preview = (code: string, spec: Partial<SetSpec> & { compare_to?: string }) =>
   post<Preview>(`projects/${code}/trainsets/preview`, spec);
 
 // Признаки считает видеокарта, а заказывает их подготовка данных. Мастер

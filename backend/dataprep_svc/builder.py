@@ -558,7 +558,10 @@ def _clusters(db, tset, picked):
     Считать их здесь нечем: вектора кадров даёт видеокарта, и заказывает их
     отдельная работа очереди. Если векторов ещё нет — возвращаем пусто, и
     деление честно скажет об этом в предупреждениях.
+
+    Группы — общие для проекта и не зависят от зерна набора: зерно решает
+    только, какая группа уйдёт в проверку.
     """
     from common import similarity
 
-    return similarity.clusters_for(db, [i.id for i in picked.images], tset.seed)
+    return similarity.groups_for(db, tset.project_id, [i.id for i in picked.images])

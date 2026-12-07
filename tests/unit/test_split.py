@@ -7,8 +7,8 @@
 from collections import Counter
 
 from common.splitting import (
-    by_clusters, by_groups, bucket_key, coverage_warnings, pinned_split,
-    pinned_warnings,
+    by_clusters, by_groups, bucket_key, coverage_warnings, group_warnings,
+    pinned_split, pinned_warnings,
 )
 
 
@@ -112,7 +112,7 @@ def test_группа_не_разъезжается():
     cluster_of = {f.id: f"перегон-{i // 30}" for i, f in enumerate(rows)}
     classes_of = {f.id: {"вагон"} for f in rows}
 
-    placed = by_clusters(rows, cluster_of, classes_of, 0.2)
+    placed = by_clusters(rows, cluster_of, 0.2, seed=0)
     by_cluster = {}
     for f in rows:
         by_cluster.setdefault(cluster_of[f.id], set()).add(placed[f.id])
@@ -120,41 +120,68 @@ def test_группа_не_разъезжается():
 
 
 def test_умное_деление_держится_доли():
-    rows = frames(400)
-    cluster_of = {f.id: f"г{i // 20}" for i, f in enumerate(rows)}
-    classes_of = {f.id: {"вагон"} for f in rows}
-    placed = by_clusters(rows, cluster_of, classes_of, 0.25)
+    """Сторону группы решает её отпечаток, поэтому доля держится только в
+    среднем — но на двухстах группах промах невелик."""
+    rows = frames(2000)
+    cluster_of = {f.id: f"г{i // 10}" for i, f in enumerate(rows)}
+    placed = by_clusters(rows, cluster_of, 0.25, seed=0)
     train, val = sides(placed, rows)
-    assert train + val == 400
-    # Группами точную долю не выдержать — но промах должен быть меньше группы.
-    assert abs(val - 100) <= 20
+    assert train + val == 2000
+    assert abs(val / 2000 - 0.25) <= 0.08
 
 
-def test_редкий_класс_не_достаётся_последнему():
-    """Группы с самым редким классом проекта обходятся первыми. Иначе редкий
-    класс достаётся тому, кто попросит последним, а попросит последним тот, у
-    кого групп больше."""
-    big = frames(180)
-    rare = frames(20, start=500)
-    rows = big + rare
-    cluster_of = {f.id: f"вагоны-{i // 20}" for i, f in enumerate(big)}
-    cluster_of.update({f.id: f"стрелки-{i // 10}" for i, f in enumerate(rare)})
-    classes_of = {f.id: {"вагон"} for f in big}
-    classes_of.update({f.id: {"стрелка"} for f in rare})
+def test_прибавка_кадров_не_двигает_старых():
+    """Ради этого всё и переделано 01.12.2026: кадры подсели в старые группы,
+    появились новые группы — а проверка старых кадров та же, и метрики
+    обучений до и после прибавки сравнимы."""
+    old = frames(300)
+    cluster_of = {f.id: f"г{i // 15}" for i, f in enumerate(old)}
+    before = by_clusters(old, cluster_of, 0.2, seed=7)
 
-    placed = by_clusters(rows, cluster_of, classes_of, 0.2)
-    _, rare_val = sides(placed, rare)
-    assert rare_val > 0
+    joined = frames(100, start=1000)    # подсели в старые группы
+    cluster_of.update({f.id: f"г{i % 20}" for i, f in enumerate(joined)})
+    fresh = frames(200, start=2000)     # открыли новые
+    cluster_of.update({f.id: f"новая{i // 10}" for i, f in enumerate(fresh)})
+    after = by_clusters(old + joined + fresh, cluster_of, 0.2, seed=7)
+
+    assert all(after[f.id] == before[f.id] for f in old)
+    # Подсевший кадр едет туда же, куда его группа.
+    assert all(after[f.id] == before[f"img-{(i % 20) * 15:04d}"] for i, f in enumerate(joined))
 
 
-def test_кадры_без_классов_тоже_делятся():
-    """Фоновые кадры — не повод падать: делить их не по чему, кроме размера."""
-    rows = frames(50)
-    cluster_of = {f.id: f"г{i // 5}" for i, f in enumerate(rows)}
-    placed = by_clusters(rows, cluster_of, {}, 0.2)
-    train, val = sides(placed, rows)
-    assert train + val == 50
-    assert val > 0
+def test_большая_доля_только_добавляет_группы():
+    """Подняли долю — проверка выросла, но прежняя проверка внутри неё."""
+    rows = frames(600)
+    cluster_of = {f.id: f"г{i // 10}" for i, f in enumerate(rows)}
+    small = by_clusters(rows, cluster_of, 0.2, seed=3)
+    big = by_clusters(rows, cluster_of, 0.3, seed=3)
+    val_small = {k for k, v in small.items() if v == "val"}
+    val_big = {k for k, v in big.items() if v == "val"}
+    assert val_small < val_big
+
+
+def test_зерно_меняет_умное_деление():
+    rows = frames(600)
+    cluster_of = {f.id: f"г{i // 10}" for i, f in enumerate(rows)}
+    assert by_clusters(rows, cluster_of, 0.2, seed=1) != by_clusters(rows, cluster_of, 0.2, seed=2)
+
+
+def test_пустая_проверка_названа():
+    rows = frames(20)
+    cluster_of = {f.id: "одна" for f in rows}
+    placed = {f.id: "train" for f in rows}
+    said = group_warnings(placed, cluster_of, 0.2)
+    assert any("В проверку не попала ни одна группа" in w for w in said)
+
+
+def test_промах_доли_назван():
+    rows = frames(100)
+    cluster_of = {f.id: f"г{i // 50}" for i, f in enumerate(rows)}
+    placed = {f.id: "val" if i < 50 else "train" for i, f in enumerate(rows)}
+    said = group_warnings(placed, cluster_of, 0.2)
+    assert any("50 % кадров вместо 20 %" in w for w in said)
+    exact = {f.id: "val" if i < 50 else "train" for i, f in enumerate(rows)}
+    assert group_warnings(exact, cluster_of, 0.5) == []
 
 
 # --------------------------------------------------------------------------- #
