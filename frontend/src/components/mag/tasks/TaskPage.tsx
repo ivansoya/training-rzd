@@ -40,6 +40,7 @@ import { droppedFiles, kindOf, parts, useFileDrag, zoneKind } from "./drop";
 import { questionGo } from "./taskQuestions";
 import type { Zone } from "./drop";
 import { EventList, TaskPassport } from "./TaskPassport";
+import { TaskMerge } from "./TaskMerge";
 import type { FrameState } from "./tasks";
 import { buildSources, busyText, closePlan, closeText, handoverText, lastPersonalEditIndex, lastReviewedIndex } from "./tasks";
 import { look } from "./useTaskBoard";
@@ -102,6 +103,7 @@ function TaskPageBody() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [picked, setPicked] = useState<File[] | null>(null);
   const [history, setHistory] = useState(false);
+  const [merging, setMerging] = useState(false);
   const [confirm, confirmNode] = useConfirm();
   // Один список вопросов на страницу и оба редактора
   const qs = useQuestions(taskId, me.user.id);
@@ -777,7 +779,8 @@ function TaskPageBody() {
         <TaskPassport task={task} numbers={numbers} numbersLook={numbersLook} pendingFrames={pendingFrames} pendingLook={pendingLook}
           events={events} workers={workers} busy={busy || handoverActive} handing={handoverActive} questions={qs.list}
           onState={openState} onMove={(to) => void move(to)} onClose={() => void closeTask()}
-          onAssign={(ids) => void reassign(ids)} onHistory={() => setHistory(true)} />
+          onAssign={(ids) => void reassign(ids)} onHistory={() => setHistory(true)}
+          onMerge={task.is_admin && task.status !== "closed" ? () => setMerging(true) : undefined} />
       </div>
 
       <input ref={folderRef} type="file" {...{ webkitdirectory: "" }} multiple hidden
@@ -793,6 +796,15 @@ function TaskPageBody() {
         <EventList events={events} />
       </Sheet>
       {confirmNode}
+      {merging && (
+        <TaskMerge code={task.project.code} initial={[task.id]} into={task.id} onClose={() => setMerging(false)}
+          onMerged={(id, text) => {
+            setMerging(false);
+            setNotice(text);
+            if (id === task.id) void load();
+            else navigate(`/projects/${task.project.code}/tasks/${id}`);
+          }} />
+      )}
       {overviewOpen && <ScoutOverview taskId={task.id} onClose={() => setOverviewOpen(false)} />}
       {setupOpen && (
         <AgentSetupDialog taskId={task.id} tool={agentTool} onClose={() => setSetupOpen(false)}

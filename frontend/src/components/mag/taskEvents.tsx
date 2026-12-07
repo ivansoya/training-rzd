@@ -118,6 +118,14 @@ export function describeTaskEvent(kind: string, payload: Record<string, unknown>
       );
     case "done":
       return <>Переведена в готово, принимать было нечего</>;
+    case "tasks_merged":
+      return (
+        <>
+          Слиты таски <b>{names("tasks").map((x) => `«${x}»`).join(", ")}</b>
+          {` · ${count(n("videos"), "ролик", "ролика", "роликов")}, ${count(n("frames"), "кадр", "кадра", "кадров")}`}
+          {n("moved") ? <>, принятые <b>{n("moved")}</b> перенесены в «{p.dataset}»</> : ""}
+        </>
+      );
     case "dataset_merged":
       return (
         <>

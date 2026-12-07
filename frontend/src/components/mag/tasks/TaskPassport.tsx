@@ -17,7 +17,7 @@ import { openVideos } from "./useTaskPage";
 const NO_CLASSES: TaskNumbers["classes"] = [];
 
 export function TaskPassport({ task, numbers, numbersLook, pendingFrames, pendingLook, events, workers, busy, handing,
-  questions, onState, onMove, onClose, onAssign, onHistory }: {
+  questions, onState, onMove, onClose, onAssign, onHistory, onMerge }: {
   task: TaskDetail;
   /** Счётчики; null — ещё в пути, на их месте заготовка той же высоты. */
   numbers: TaskNumbers | null;
@@ -36,6 +36,8 @@ export function TaskPassport({ task, numbers, numbersLook, pendingFrames, pendin
   onClose: () => void;
   onAssign: (ids: string[]) => void;
   onHistory: () => void;
+  /** «Слить с другими тасками»; нет — нельзя (не админ или таска закрыта). */
+  onMerge?: () => void;
 }) {
   const c = numbers?.counts;
   const classes = numbers?.classes ?? NO_CLASSES;
@@ -195,6 +197,12 @@ export function TaskPassport({ task, numbers, numbersLook, pendingFrames, pendin
               </div>
             ))}
           </div>
+        </section>
+      )}
+
+      {onMerge && (
+        <section>
+          <Button variant="outline" icon="merge" className="tp-wide" disabled={busy} onClick={onMerge}>Слить с другими тасками…</Button>
         </section>
       )}
 

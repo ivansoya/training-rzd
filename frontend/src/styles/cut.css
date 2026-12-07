@@ -192,6 +192,10 @@
 .transfer-summary > div svg { flex: 0 0 auto; color: var(--muted-fg); }
 .transfer-summary > strong { white-space: nowrap; }
 .transfer-summary > span { grid-column: 1 / -1; }
+/* «Слить таски» (07.12.2026): тот же каркас, что у переноса нарезки */
+.tm-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.tm-search { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.tm-choice { display: grid; gap: 8px; }
 @media (max-width: 560px) {
   .transfer-summary { grid-template-columns: 1fr; }
   .transfer-video { gap: 4px 8px; }

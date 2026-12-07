@@ -1,7 +1,7 @@
 // Таски: доска по состояниям; карточку тащат в соседнюю колонку — это смена состояния.
 
 import { useEffect, useRef, useState } from "react";
-import type { DragEvent, ReactNode } from "react";
+import type { DragEvent, MouseEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getTaskStats, hideTask, setTaskStatus } from "../../../auth/api";
 import type { TaskLight, TaskStats, TaskStatus } from "../../../auth/api";
@@ -15,6 +15,7 @@ import { ago, count, ru } from "../../ru";
 import { useProject } from "../ProjectShell";
 import { useConfirm } from "./Confirm";
 import { CreateTaskModal } from "./CreateTaskModal";
+import { TaskMerge } from "./TaskMerge";
 import {
   BOARD, STATUS, agentBadges, boardColumns, boxedRecently, cardLook, closePlan, closeText, handoverText, questionBadge, sourceLine, statusNote,
   teamLine, waitingOf,
@@ -35,7 +36,7 @@ const DROP: Record<TaskStatus, string> = {
 };
 
 export default function TaskBoard() {
-  const { detail } = useProject();
+  const { detail, refresh: refreshProject } = useProject();
   const { me } = useAuth();
   const navigate = useNavigate();
   const code = detail.project.code;
@@ -49,6 +50,9 @@ export default function TaskBoard() {
   // В каких колонках раскрыты «Скрытые»
   const [opened, setOpened] = useState<Partial<Record<TaskStatus, boolean>>>({});
   const [creating, setCreating] = useState(false);
+  // Выбор карточек для слияния: null — не выбираем; порядок отметок — первая останется
+  const [pick, setPick] = useState<Set<string> | null>(null);
+  const [merging, setMerging] = useState(false);
   // Куда тащить можно — переходы этой карточки, их считает сервер
   const [drag, setDrag] = useState<{ id: string; from: TaskStatus; moves: TaskStatus[] } | null>(null);
   const [over, setOver] = useState<TaskStatus | null>(null);
@@ -132,8 +136,17 @@ export default function TaskBoard() {
     await board.refresh([]);
   }
 
+  function togglePick(id: string) {
+    setPick((p) => {
+      const next = new Set(p);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
   const card = (t: TaskLight, hid: boolean) => (
     <TaskCard key={t.id} t={t} s={stats[t.id]} fresh={fresh[t.id]} at={at} code={code}
+      pick={pick ? { on: pick.has(t.id), toggle: () => togglePick(t.id) } : undefined}
       onUpload={board.refresh} hid={hid} onHide={canCreate && !hid ? () => void hide(t) : undefined}
       dragged={drag?.id === t.id} landed={landed === t.id}
       onDragStart={() => requestAnimationFrame(() => setDrag({ id: t.id, from: t.status, moves: t.moves }))}
@@ -160,10 +173,23 @@ export default function TaskBoard() {
           options={[{ value: "all", label: "Все" }, { value: "mine", label: "Мои" }]} />
         <Input icon="search" type="search" className="tb-q" placeholder="Найти таску" aria-label="Найти таску"
           value={query} onChange={(e) => setQuery(e.target.value)} />
+        {isAdmin && list.length > 1 && <Button variant="outline" icon="merge" disabled={!!pick}
+          onClick={() => setPick(new Set())}>Слить таски</Button>}
         {canCreate && <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>Новая таска</Button>}
       </>} />
       {(error || board.error) && <Notice tone="error" onClose={() => setError(null)}>{error || board.error}</Notice>}
       {notice && <Notice tone="ok" onClose={() => setNotice(null)}>{notice}</Notice>}
+      {pick && (
+        <div className="ui-card tb-pickbar" role="status">
+          <Icon name="merge" size={16} />
+          <span className="t-sm">
+            Отметьте таски, которые станут одной{pick.size ? <>: выбрано <b>{ru(pick.size)}</b>, первая останется</> : ""}
+          </span>
+          <span className="grow" />
+          <Button size="sm" variant="ghost" onClick={() => setPick(null)}>Отмена</Button>
+          <Button size="sm" variant="primary" icon="merge" disabled={pick.size < 2} onClick={() => setMerging(true)}>Слить…</Button>
+        </div>
+      )}
 
       {tasks !== null && list.length === 0 ? (
         <Empty icon="check" title="Тасок пока нет"
@@ -211,12 +237,24 @@ export default function TaskBoard() {
         <CreateTaskModal isAdmin={isAdmin} onClose={() => setCreating(false)}
           onCreated={(id) => navigate(`/projects/${code}/tasks/${id}`)} />
       )}
+      {merging && pick && (
+        <TaskMerge code={code} tasks={list} initial={[...pick]} into={[...pick][0] ?? null} onClose={() => setMerging(false)}
+          onMerged={(id, text) => {
+            setMerging(false);
+            setPick(null);
+            setNotice(text);
+            void board.refresh([id]);
+            void refreshProject();
+          }} />
+      )}
     </div>
   );
 }
 
-function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, onDragEnd, onUpload, onHide }: {
+function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, pick, onDragStart, onDragEnd, onUpload, onHide }: {
   t: TaskLight;
+  /** Выбор для слияния: клик отмечает карточку, а не открывает таску. */
+  pick?: { on: boolean; toggle: () => void };
   s: TaskStats | undefined;
   fresh: Fresh | undefined;
   at: number | null;
@@ -240,7 +278,7 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, on
     void onUpload([t.id]);
   }, [uploaded, t.id, onUpload]);
   const to = `/projects/${code}/tasks/${t.id}`;
-  const movable = t.moves.length > 0;
+  const movable = t.moves.length > 0 && !pick;
   const dragProps = {
     draggable: movable,
     onDragStart: (e: DragEvent) => {
@@ -254,12 +292,20 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, on
   const v = look(s, fresh, at);
   // Переливается только карточка, чей запрос в пути; ждущие — неподвижная заготовка
   const zone = cx("tb-zone", v.stale && "stale", v.loading && "ui-shim", !v.has && !v.loading && "wait");
-  const cls = cx("ui-card tb-card", movable && "movable", dragged && "dragged", landed && "landed", hid && "hid");
+  const cls = cx("ui-card tb-card", movable && "movable", dragged && "dragged", landed && "landed", hid && "hid",
+    pick && (t.status === "closed" ? "unpick" : "pick"), pick?.on && "picked");
   const face = s ? cardLook(t.status, s) : null;
   // Идущий агент — первым значком (решение 29.10.2026); не влезло в ряд — переносится, а не режется
   const badges = [...(t.agent ? agentBadges(t.agent) : []), ...questionBadge(t.questions), ...(face?.badges ?? [])];
+  // Закрытые не сливаются: в выборе клик по ним ничего не делает
+  const pickProps = pick && {
+    onClick: (e: MouseEvent) => { e.preventDefault(); if (t.status !== "closed") pick.toggle(); },
+    "aria-pressed": t.status === "closed" ? undefined : pick.on,
+    title: t.status === "closed" ? "Закрытые таски не сливаются" : undefined,
+  };
+  const tick = pick && t.status !== "closed" && <span className="tb-tick" aria-hidden="true"><Icon name="tick" size={14} /></span>;
   // Кнопка внутри ссылки: клик не должен открывать таску
-  const hideBtn = onHide && (
+  const hideBtn = !pick && onHide && (
     <button type="button" className="tb-hide" title="Скрыть — вернётся при смене состояния" aria-label={`Скрыть «${t.name}»`}
       draggable={false} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onHide(); }}>
       <Icon name="eyeoff" size={14} />
@@ -267,7 +313,7 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, on
   );
   if (t.status === "closed") {
     return (
-      <Link to={to} className={cx(cls, "closed")} draggable={false}>
+      <Link to={to} className={cx(cls, "closed")} draggable={false} {...pickProps}>
         {hideBtn}
         <b className="tb-name">{t.name}</b>
         <span className={cx(zone, "one")}>
@@ -279,8 +325,8 @@ function TaskCard({ t, s, fresh, at, code, dragged, landed, hid, onDragStart, on
     );
   }
   return (
-    <Link to={to} className={cls} {...dragProps}>
-      {hideBtn}
+    <Link to={to} className={cls} {...dragProps} {...pickProps}>
+      {hideBtn}{tick}
       <div className="tb-card-h">
         <b className="tb-name">{t.name}</b>
         {t.assignees.length > 0 && <Avatars names={t.assignees.map((p) => p.display_name)} max={3} />}

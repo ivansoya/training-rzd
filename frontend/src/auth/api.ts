@@ -1214,6 +1214,29 @@ export async function transferTaskCut(id: string, name: string, videoIds: string
   return asJson(await post(`tasks/${id}/cut-transfer`, { name, video_ids: videoIds }));
 }
 
+/** Что сольётся: у каждой таски кадры, принятые и ролики; принятые — по датасетам. */
+export interface MergePreview {
+  tasks: { id: string; name: string; status: TaskStatus; frames: number; accepted: number; videos: number }[];
+  accepted: { id: string; name: string; n: number }[];
+}
+
+export async function previewTaskMerge(code: string, taskIds: string[]): Promise<MergePreview> {
+  return asJson(await post(`projects/${encodeURIComponent(code)}/tasks/merge`, { task_ids: taskIds, preview: true }));
+}
+
+/** Слить таски в одну (`into`) или в новую (`into` null и `name`). Админ проекта. */
+export async function mergeTasks(code: string, body: {
+  task_ids: string[];
+  into: string | null;
+  name?: string;
+  target_dataset_id?: string | null;
+  target_dataset_name?: string | null;
+  /** Уже принятые кадры — в датасет новых кадров. */
+  move_accepted: boolean;
+}): Promise<{ task_id: string; frames: number; videos: number; moved: number; missing: number }> {
+  return asJson(await post(`projects/${encodeURIComponent(code)}/tasks/merge`, body));
+}
+
 export async function assignTask(id: string, assignees: string[]): Promise<TaskSummary> {
   return asJson(
     await fetch(`/api/tasks/${id}`, {

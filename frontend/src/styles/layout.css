@@ -565,6 +565,17 @@ a.pcard:hover { border-color: var(--input); }
 .tb-card:hover .tb-hide, .tb-hide:focus-visible { opacity: 1; }
 .tb-hide:hover { color: var(--fg); }
 @media (hover: none) { .tb-hide { opacity: 1; } }
+/* Выбор карточек для слияния (07.12.2026): клик отмечает, а не открывает; закрытые не сливаются */
+.tb-pickbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 14px; }
+.tb-pickbar .grow { flex: 1; }
+.tb-card.pick { cursor: pointer; }
+.tb-card.picked { border-color: var(--ring); box-shadow: inset 0 0 0 1px var(--ring); }
+.tb-card.unpick { opacity: .45; cursor: not-allowed; }
+.tb-tick {
+  position: absolute; top: 9px; right: 9px; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px;
+  border: 1px solid var(--input); border-radius: var(--r-sm); background: var(--card); color: transparent;
+}
+.tb-card.picked .tb-tick { border-color: var(--ring); background: var(--ring); color: var(--card); }
 /* Перетаскивание: куда можно — пунктир и подсказка, под курсором — рамка, куда нельзя — приглушено */
 .tb-col { transition: opacity .2s, box-shadow .2s, background .2s; }
 .tb.dragging .tb-col.no { opacity: .45; }

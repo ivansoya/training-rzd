@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request, send_file
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import aliased
 
@@ -29,6 +29,7 @@ from common.db import SessionLocal
 from common.models import (
     AgentRun,
     Annotation,
+    DataprepJob,
     Dataset,
     Image,
     ImageTag,
@@ -954,6 +955,202 @@ def transfer_cut(task_id):
     finally:
         if destination is not None:
             shutil.rmtree(destination, ignore_errors=True)
+        for video_id in slots:
+            video_busy.release(video_id)
+        db.close()
+
+
+# События слитых тасок, которые не переезжают: смены состояния, скрытие и снимок прогресса
+# сбили бы оставшейся «с какого момента», скрытие и счёт изменений; «создана» — чужое рождение.
+MERGE_LEFT_EVENTS = (*STATUS_EVENTS, "hidden", "created", task_progress.BASELINE)
+# Новая таска из слитых встаёт в самое рабочее из их состояний
+MERGE_STATUS_ORDER = ("in_progress", "updating", "queued", "done")
+
+
+def _merge_blocker(db, tasks):
+    """409 с именем таски, если её сейчас нельзя сливать; иначе None."""
+    for task in tasks:
+        if task.status == "closed":
+            return jsonify({"error": f"Таска «{task.name}» закрыта — закрытые не сливаются.", "code": "task_closed"}), 409
+        if video_busy.current(video_busy.task_key(task.id)):
+            return jsonify({"error": f"Таска «{task.name}» сдаётся — дождитесь конца.", "code": "task_handover"}), 409
+        if _agent_running(db, task):
+            return jsonify({"error": f"По таске «{task.name}» идёт агент — дождитесь его конца или остановите.",
+                            "code": "agent_running"}), 409
+        busy = _video_busy(db, task)
+        if busy:
+            return jsonify({"error": f"Таска «{task.name}»: {busy[0].json['error']}", "code": "video_busy"}), 409
+    return None
+
+
+def _merge_preview(db, tasks):
+    """Что сольётся: кадры, ролики и принятое у каждой таски, принятое — по датасетам."""
+    ids = [t.id for t in tasks]
+    frames = {tid: (n, a) for tid, n, a in db.execute(
+        select(Image.task_id, func.count(Image.id).filter(Image.task_status != "deleted"),
+               func.count(Image.id).filter(Image.dataset_id.isnot(None)))
+        .where(Image.task_id.in_(ids)).group_by(Image.task_id)
+    ).all()}
+    videos = dict(db.execute(
+        select(TaskVideo.task_id, func.count(TaskVideo.id)).where(TaskVideo.task_id.in_(ids)).group_by(TaskVideo.task_id)
+    ).all())
+    accepted = db.execute(
+        select(Dataset.id, Dataset.name, func.count(Image.id))
+        .join(Dataset, Dataset.id == Image.dataset_id)
+        .where(Image.task_id.in_(ids)).group_by(Dataset.id, Dataset.name).order_by(func.count(Image.id).desc())
+    ).all()
+    return {
+        "tasks": [{
+            "id": str(t.id), "name": t.name, "status": t.status,
+            "frames": frames.get(t.id, (0, 0))[0], "accepted": frames.get(t.id, (0, 0))[1],
+            "videos": videos.get(t.id, 0),
+        } for t in tasks],
+        "accepted": [{"id": str(i), "name": n, "n": k} for i, n, k in accepted],
+    }
+
+
+@bp.post("/api/projects/<code>/tasks/merge")
+def merge_tasks(code):
+    """Слить таски в одну (решение 07.12.2026): в одну из них или в новую. Админ проекта.
+
+    Кадры, ролики, вопросы, прогоны агента и исполнители переезжают в оставшуюся, слитые
+    таски удаляются. Файлы кадров — жёсткими ссылками в папку оставшейся, как у переноса
+    нарезки; ролики лежат на прежних путях. Датасет новых кадров выбирается здесь же, а уже
+    принятые кадры по `move_accepted` переезжают в него. `preview` — только числа для окна."""
+    db, project, user, err = _resolve_project(code, "admin")
+    if err:
+        return err
+    slots, made, old = [], [], []
+    try:
+        body = json_body()
+        raw = body.get("task_ids")
+        ids = {_uuid_or_none(value) for value in raw} if isinstance(raw, list) else set()
+        if len(ids) < 2 or None in ids:
+            return jsonify({"error": "Выберите хотя бы две таски."}), 400
+        query = select(Task).where(Task.id.in_(ids), Task.project_id == project.id).order_by(Task.id)
+        preview = bool(body.get("preview"))
+        try:
+            # Замок без ожидания: «Готово» и сдача держат строку таски — слияние посреди них не ждёт
+            tasks = db.scalars(query if preview else query.with_for_update(nowait=True)).all()
+        except OperationalError:
+            db.rollback()
+            return jsonify({"error": "Одна из тасок сейчас меняет состояние. Повторите через минуту.",
+                            "code": "task_busy"}), 409
+        if len(tasks) != len(ids):
+            return jsonify({"error": "Таска не найдена в проекте."}), 404
+        blocked = _merge_blocker(db, tasks)
+        if blocked:
+            return blocked
+        if preview:
+            return jsonify(_merge_preview(db, tasks))
+
+        into = _uuid_or_none(body.get("into")) if body.get("into") else None
+        if body.get("into") and into not in ids:
+            return jsonify({"error": "Оставшаяся таска должна быть среди сливаемых."}), 400
+        raw_name = body.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if into is None and (not name or len(name) > NAME_MAX):
+            return jsonify({"error": f"Введите название новой таски длиной до {NAME_MAX} знаков."}), 400
+        dataset_id = _uuid_or_none(body.get("target_dataset_id"))
+        dataset_name = (body.get("target_dataset_name") or "").strip() or None
+        if dataset_id is not None:
+            ds = db.get(Dataset, dataset_id)
+            if ds is None or ds.project_id != project.id:
+                return jsonify({"error": "Датасет не найден в проекте."}), 400
+        elif dataset_name and len(dataset_name) > NAME_MAX:
+            return jsonify({"error": f"Имя датасета длиннее {NAME_MAX} знаков."}), 400
+        # Принятые кадры переезжают в другой датасет — сборка набора посреди этого взяла бы их наполовину
+        move = bool(body.get("move_accepted")) and db.execute(select(func.count(Image.id)).where(
+            Image.task_id.in_(ids), Image.dataset_id.isnot(None))).scalar_one() > 0
+        if move and db.execute(select(func.count(DataprepJob.id)).where(
+                DataprepJob.project_id == project.id, DataprepJob.status.in_(("queued", "running")))).scalar_one():
+            return jsonify({"error": "Идёт подготовка данных. Дождитесь её окончания или слейте без переноса принятых кадров.",
+                            "code": "project_busy"}), 409
+
+        absorbed = [t for t in tasks if t.id != into]
+        gone = [t.id for t in absorbed]
+        videos = db.scalars(select(TaskVideo).where(TaskVideo.task_id.in_(gone))).all()
+        for video in videos:
+            if video_busy.take(video.id, "merge") is None:
+                return video_busy.refusal(video.id)
+            slots.append(video.id)
+
+        team = list({u.id: u for t in tasks for u in t.assignees}.values())
+        if into is None:
+            status = next(s for s in MERGE_STATUS_ORDER if any(t.status == s for t in tasks))
+            survivor = Task(project_id=project.id, name=name, status=status, created_by=user.id)
+            db.add(survivor)
+            db.flush()
+            _log(db, survivor, user, "created", assignees=_names(team))
+        else:
+            survivor = next(t for t in tasks if t.id == into)
+        if dataset_id is not None:
+            survivor.target_dataset_id, survivor.target_dataset_name = dataset_id, None
+        elif dataset_name or into is None:
+            survivor.target_dataset_id, survivor.target_dataset_name = None, dataset_name or name
+        survivor.assignees = team
+
+        images = db.scalars(select(Image).where(Image.task_id.in_(gone))).all()
+        destination = config.image_base_dir(project.id, survivor.id)
+        missing = 0
+        for image in images:
+            source = config.image_base_dir(project.id, image.task_id)
+            filename = f"{image.id}.jpg"
+            original = os.path.join(config.DATA_DIR, image.file_path)
+            # Кадр без файла на томе переезжает строкой: путь прежний, связывать нечего
+            if not os.path.isfile(original):
+                missing += 1
+                image.task_id = survivor.id
+                continue
+            full = os.path.join(destination, "images", filename)
+            _link_frame(original, full)
+            made.append(full)
+            for size in ("thumbs", "preview"):
+                variant = os.path.join(source, size, filename)
+                if os.path.isfile(variant):
+                    _link_frame(variant, os.path.join(destination, size, filename))
+                    made.append(os.path.join(destination, size, filename))
+            image.file_path = os.path.relpath(full, config.DATA_DIR)
+            image.task_id = survivor.id
+            old.append((source, image.id))
+        for model in (TaskVideo, TaskQuestion, AgentRun):
+            db.execute(update(model).where(model.task_id.in_(gone)).values(task_id=survivor.id))
+        db.execute(update(TaskEvent).where(TaskEvent.task_id.in_(gone), TaskEvent.kind.not_in(MERGE_LEFT_EVENTS))
+                   .values(task_id=survivor.id))
+        db.flush()
+
+        moved, dataset = 0, None
+        if move:
+            dataset = _target_dataset(db, survivor, user)
+            moved = db.execute(update(Image).where(
+                Image.task_id == survivor.id, Image.dataset_id.isnot(None), Image.dataset_id != dataset.id,
+            ).values(dataset_id=dataset.id)).rowcount
+            # Забракованное помнит, куда вернуться, — туда же, где теперь остальные
+            db.execute(update(Image).where(Image.task_id == survivor.id, Image.dataset_before_delete.isnot(None))
+                       .values(dataset_before_delete=dataset.id))
+        _log(db, survivor, user, "tasks_merged", tasks=[t.name for t in absorbed], frames=len(images),
+             videos=len(videos), moved=moved, dataset=dataset.name if dataset else None)
+        for task in absorbed:
+            db.delete(task)
+        db.commit()
+        made = []
+        for source, image_id in old:
+            _drop_files(source, image_id)
+        for task in absorbed:
+            _ping(db, task.id, project.id, user, s="merged", to=str(survivor.id))
+        _ping(db, survivor.id, project.id, user, s=survivor.status)
+        return jsonify({"task_id": str(survivor.id), "frames": len(images), "videos": len(videos),
+                        "moved": moved, "missing": missing})
+    except OSError as exc:
+        db.rollback()
+        return jsonify({"error": public_error(exc, "Не удалось перенести файлы кадров.")}), 500
+    finally:
+        # Не записалось — убираем уже связанные файлы, оригиналы на месте
+        for path in made:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         for video_id in slots:
             video_busy.release(video_id)
         db.close()
