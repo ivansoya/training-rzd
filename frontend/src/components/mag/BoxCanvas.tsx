@@ -18,8 +18,8 @@ import Sep from "../Sep";
 import type { Point, Ring } from "./polygon";
 import {
   HIT,
-  affordance,
   diamond,
+  sideBand,
   showVertices,
   toImageDistance,
   toScreen,
@@ -1078,7 +1078,7 @@ const BoxCanvas = forwardRef<CanvasHandle, {
           const outline = contour
             ? ringsPath(s.parts!)
             : `M${px} ${py}H${px2}V${py2}H${px}Z`;
-          const { sides } = affordance(sw, sh);
+          const band = sideBand(sw, sh);
           const vertices =
             contour && on && editable && !drawingPolygon && !boxTool && (multiSelected?.size ?? 0) < 2 &&
             showVertices(s.parts!, width, height, rect);
@@ -1144,14 +1144,14 @@ const BoxCanvas = forwardRef<CanvasHandle, {
           // Ручки и вершины выбранного — в верхний слой: иначе их накрывает соседний объект
           const tools = (
             <>
-              {/* Выбранный бокс: сторона тянется целиком — полосой HIT вдоль неё, у мелкого
-                  её нет, иначе переносить было бы не за что; углы всегда и поверх сторон. */}
+              {/* Выбранный бокс: сторона тянется целиком на любом зуме — полосой вдоль неё
+                  (у мелкого уже, `sideBand`, чтобы осталось за что переносить); углы поверх сторон. */}
               {on && editable && !drawingPolygon && !contour && [
-                ...(sides ? SIDES : []).map((side) => {
+                ...SIDES.map((side) => {
                   const across = side === "l" || side === "r";
                   const geo = across
-                    ? { x: (side === "l" ? px : px2) - HIT / 2, y: py, width: HIT, height: Math.max(sh, 0) }
-                    : { x: px, y: (side === "t" ? py : py2) - HIT / 2, width: Math.max(sw, 0), height: HIT };
+                    ? { x: (side === "l" ? px : px2) - band / 2, y: py, width: band, height: Math.max(sh, 0) }
+                    : { x: px, y: (side === "t" ? py : py2) - band / 2, width: Math.max(sw, 0), height: band };
                   return <rect key={side} className={`mag-cv-side ${side}`} {...geo} {...gripOf(side)} />;
                 }),
                 ...CORNERS.map((corner) => (

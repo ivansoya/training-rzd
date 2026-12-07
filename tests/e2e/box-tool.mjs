@@ -144,11 +144,20 @@ try {
   await expect.poll(transform).not.toBe(zoomBefore);
   console.log('ok: Shift + протяжка двигает кадр, колесо зумит, бокс не рисуется');
 
-  // Мелкий бокс: стороны не тянутся, только углы
-  await page.evaluate(() => { const f = window.fixture; f.ref.current.fit(); f.setBoxes([{ class_index: 0, x: 400, y: 250, w: 15, h: 12 }]); f.setSelected(0); });
+  // Мелкий бокс: стороны тянутся и без зума (полоса уже), за середину он переносится
+  await page.evaluate(() => { const f = window.fixture; f.ref.current.fit(); f.setBoxes([{ class_index: 0, x: 400, y: 250, w: 12, h: 10 }]); f.setSelected(0); });
   await expect(page.locator('.mag-cv-h')).toHaveCount(4);
-  await expect(page.locator('.mag-cv-side')).toHaveCount(0);
-  console.log('ok: у мелкого бокса только углы');
+  await expect(page.locator('.mag-cv-side')).toHaveCount(4);
+  const band = await page.locator('.mag-cv-side.t').evaluate((e) => Number(e.getAttribute('height')));
+  expect(band).toBeGreaterThanOrEqual(4);
+  expect(band).toBeLessThan(10);
+  await drag([406, 250], [406, 244]);
+  expect(round((await state()).boxes[0])).toEqual({ x: 400, y: 244, w: 12, h: 16 });
+  await drag([412, 252], [418, 252]);
+  expect(round((await state()).boxes[0])).toEqual({ x: 400, y: 244, w: 18, h: 16 });
+  await drag([409, 252], [415, 258]);
+  expect(round((await state()).boxes[0])).toEqual({ x: 406, y: 250, w: 18, h: 16 });
+  console.log(`ok: у мелкого бокса стороны тянутся без зума (полоса ${band.toFixed(1)} px), середина переносит`);
 
   // Контур в режиме рамки тоже прозрачен: по нему рисуется бокс
   await page.evaluate(() => {

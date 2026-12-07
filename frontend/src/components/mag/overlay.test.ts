@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  ANCHORS_AT,
+  HIT,
+  SIDE_MIN,
   VERTEX_EDGE,
-  affordance,
+  sideBand,
   diamond,
   factors,
   showVertices,
@@ -41,25 +42,21 @@ describe("кадр и экран", () => {
   });
 });
 
-describe("что показывать у объекта", () => {
-  it("у мелкого стороны не тянутся — только углы", () => {
-    expect(affordance(30, 30)).toEqual({ sides: false });
+describe("полоса стороны бокса", () => {
+  it("у крупного — полная зона попадания", () => {
+    expect(sideBand(300, 200)).toBe(HIT);
+    expect(sideBand(30, 30)).toBe(HIT);
   });
 
-  it("у среднего тянутся и стороны", () => {
-    expect(affordance(ANCHORS_AT, ANCHORS_AT)).toEqual({ sides: true });
+  it("у мелкого уже: середина остаётся, чтобы бокс переносить", () => {
+    expect(sideBand(18, 18)).toBe(6);
+    // Плашка 300×20: по меньшей стороне, иначе полосы верха и низа сошлись бы.
+    expect(sideBand(300, 20)).toBeCloseTo(20 / 3);
   });
 
-  it("решает по меньшей стороне", () => {
-    // Плашка 300×20: полосы верхней и нижней сторон закрыли бы её целиком.
-    expect(affordance(300, 20)).toEqual({ sides: false });
-  });
-
-  it("тот же объект на зуме стороны получает", () => {
-    // Объект 20×20 пикселей кадра: на отдалении вдвое это 10 экранных,
-    // на приближении вчетверо — 80. Решает экран, а не зум сам по себе.
-    expect(affordance(10, 10).sides).toBe(false);
-    expect(affordance(80, 80).sides).toBe(true);
+  it("не тоньше SIDE_MIN — стороны тянутся на любом зуме", () => {
+    expect(sideBand(6, 6)).toBe(SIDE_MIN);
+    expect(sideBand(1, 1)).toBe(SIDE_MIN);
   });
 });
 
